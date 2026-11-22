@@ -34,9 +34,9 @@ name: Tab5 firmware release
 # tulip/esp32p4/dependencies.lock is committed (negated back in .gitignore), so
 # the component manager installs the exact versions the port was built and tested
 # against instead of re-resolving. It is load-bearing, not tidiness: a run
-# without it floated espressif/esp_lvgl_port from 2.8.0~1 to 2.9.0, which fails
-# to compile against IDF v5.5.4. Regenerate it by building locally and committing
-# the result, never by deleting it to "let CI sort it out".
+# without it floated espressif/esp_lvgl_port from 2.8.0~1 to 2.9.0, which failed
+# to compile against the IDF of the day (then v5.5.4). Regenerate it by building
+# locally and committing the result, never by deleting it to "let CI sort it out".
 
 on:
   push:
@@ -96,8 +96,10 @@ jobs:
           MICROPY_GIT_HASH: ${{ env.MICROPY_GIT_HASH }}
         with:
           # Must match what the port is developed against; dependencies.lock
-          # records idf 5.5.4 and espressif/usb 1.5.0 requires idf >= 5.5.3.
-          esp_idf_version: v5.5.4
+          # records idf 5.5.5 and espressif/usb 1.5.0 requires idf >= 5.5.3.
+          # A mismatch here makes the component manager re-solve the lock
+          # instead of installing it -- see the dependencies.lock note above.
+          esp_idf_version: v5.5.5
           target: esp32p4
           path: tulip/esp32p4
           # Same shape as tulip-release.yml: build, then fs_create.py builds the

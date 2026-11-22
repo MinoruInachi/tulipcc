@@ -218,6 +218,11 @@ jobs:
       - name: Build AMYboard + Tulip firmware
         uses: espressif/esp-idf-ci-action@v1
         with:
+          # v5.4.1 because this job also builds TULIP4_R11, and the esp32s3
+          # Tulip port does not build on IDF 5.5.x yet -- see the note in
+          # tulip-release.yml. AMYBOARD alone is fine on v5.5.5
+          # (amyboard-release.yml), so splitting the two targets would free
+          # this job to move as well.
           esp_idf_version: v5.4.1
           target: esp32s3
           path: tulip/amyboard

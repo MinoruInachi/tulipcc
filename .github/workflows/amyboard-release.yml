@@ -73,13 +73,17 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: esp-idf-ccache-v5.4.1-AMYBOARD-${{ github.sha }}
-          restore-keys: esp-idf-ccache-v5.4.1-AMYBOARD-
+          key: esp-idf-ccache-v5.5.5-AMYBOARD-${{ github.sha }}
+          restore-keys: esp-idf-ccache-v5.5.5-AMYBOARD-
 
       - name: Build AMYboard firmware + assemble images
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v5.4.1
+          # Matches tulip/amyboard/dependencies.lock (idf 5.5.5) and
+          # sticks3-release.yml, which builds this same directory. Keeping the
+          # two in step is what lets the component manager install the lock
+          # instead of re-solving it -- one lock cannot record two IDF versions.
+          esp_idf_version: v5.5.5
           target: esp32s3
           path: tulip/amyboard
           command: >-
@@ -102,7 +106,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .ccache
-          key: esp-idf-ccache-v5.4.1-AMYBOARD-${{ github.sha }}
+          key: esp-idf-ccache-v5.5.5-AMYBOARD-${{ github.sha }}
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4

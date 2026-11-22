@@ -71,6 +71,14 @@ jobs:
       - name: Build TULIP4_R11 firmware + assemble images
         uses: espressif/esp-idf-ci-action@v1
         with:
+          # Stays on v5.4.1 deliberately: the esp32s3 port does not build on IDF
+          # 5.5.x yet. Tried 2026-11-22 with v5.5.5 and hit, in order: btree linked
+          # by name instead of $<TARGET_OBJECTS:> (ldgen rejects an OBJECT library);
+          # esp_driver_gptimer / esp_driver_rmt / esp_driver_parlio missing from
+          # IDF_COMPONENTS now that the legacy 'driver' component no longer
+          # re-exports them; then more drift behind that. TAB5 (esp32p4), STICKS3 and
+          # AMYBOARD are all on v5.5.5 -- only this esp32s3 Tulip port is behind, and
+          # moving it needs a real port plus a flash test on actual Tulip CC hardware.
           esp_idf_version: v5.4.1
           target: esp32s3
           path: tulip/esp32s3

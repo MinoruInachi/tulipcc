@@ -21,7 +21,7 @@ name: AMYStickS3 firmware release
 #
 # tulip/amyboard/dependencies.lock is committed (negated back in .gitignore) for
 # the same reason as TAB5's: the component manager installs the versions the
-# board was built and tested with (IDF 5.5.4, tinyusb from micropython's fork)
+# board was built and tested with (IDF 5.5.5, tinyusb from micropython's fork)
 # instead of re-resolving. Regenerate it with a local build, never by deleting
 # it.
 
@@ -80,7 +80,11 @@ jobs:
           MICROPY_GIT_HASH: ${{ env.MICROPY_GIT_HASH }}
         with:
           # Must match what the board is developed against (dependencies.lock).
-          esp_idf_version: v5.5.4
+          # A mismatch makes the component manager re-solve the lock instead of
+          # installing it. Note amyboard-release.yml builds this same directory
+          # at v5.4.1, so AMYBOARD's run re-solves either way -- one lock file
+          # cannot record two IDF versions.
+          esp_idf_version: v5.5.5
           target: esp32s3
           path: tulip/amyboard
           # amyboard_fs_create.py reads the built partition table, builds the
