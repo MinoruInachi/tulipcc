@@ -315,6 +315,17 @@ extern uint16_t *sprite_w_px;//[SPRITES];
 extern uint16_t *sprite_h_px;//[SPRITES]; 
 extern uint8_t *sprite_vis;//[SPRITES];
 extern uint32_t *sprite_mem;//[SPRITES];
+// Two cells that are drawn rather than looked up in a font: the editor's wrap
+// markers. No face Tulip ships has a return arrow -- the CP437 ones have none at
+// all, and the Japanese one answers U+21B5 with a '?' -- so display_tfb_update()
+// draws these two from the cell's own geometry instead, which also means they
+// come out the right size in every console font. OUT is the leftwards return
+// (this line carries on below), IN its mirror (this row continues the one
+// above). Both are permanent Unicode noncharacters, so no real codepoint and no
+// CP437 byte can collide with them.
+#define TFB_WRAP_OUT 0xFDD0
+#define TFB_WRAP_IN 0xFDD1
+
 // A Unicode codepoint per cell, not a byte: the Japanese console fonts need more
 // than 256 of them, and TFB_WIDE_CONT marks the right half of a fullwidth cell.
 // 0 still means "nothing here", which is also how a row's end is found.

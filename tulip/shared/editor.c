@@ -40,10 +40,19 @@ uint16_t saved_tfb_y;
 uint16_t saved_tfb_x;
 uint8_t quit_flag = 0;
 uint16_t y_offset = 0;
+// Visual rows of the line at y_offset that are scrolled off the top. Zero
+// except when a single line is taller than the panel, which only a very long
+// line can be now that lines wrap.
+static uint16_t y_sub = 0;
 uint16_t cursor_x = 0;
-// The screen column cursor_x lands on. The same number until a line holds a
-// fullwidth character, at which point the byte offset and the column diverge.
+// Where the cursor is drawn: a screen row and a screen column. Neither is
+// derivable from cursor_x and cursor_y any more -- a line takes as many rows as
+// it needs, so the layout in vrows[] is what says where a byte of it lands.
+static uint16_t cursor_row = 0;
 uint16_t cursor_col = 0;
+// The cursor's line, as an offset from the line at the top of the panel. This is
+// what every caller of move_cursor() has always passed and still passes; it is a
+// file line, not a screen row.
 uint16_t cursor_y = 0;
 // Set while the editor owns the console's cells. tulip.ime() asks this to work
 // out whose cursor to recolour -- the console's own is somewhere else entirely
@@ -77,6 +86,15 @@ static tulip_px_t cursor_fg_under = 0;   // a TFBfg pixel; set from PX(EDITOR_CO
 #define EDITOR_ROWS (display_tfb_visible_rows())
 #define EDITOR_COLS (display_tfb_visible_cols())
 #define EDITOR_STATUS_ROW ((int16_t)EDITOR_ROWS - 1)
+
+// A line wider than the panel wraps onto the next row rather than running off
+// the edge, and a column at each side of the text says so: the right gutter
+// marks a row the line carries on past, the left gutter marks a row that carries
+// one on. They are return arrows, drawn by display_tfb_update() from the cell's
+// own geometry rather than taken from a font -- see TFB_WRAP_OUT in display.h
+// for why no face could supply them -- and coloured so they do not read as code.
+#define EDITOR_COLOR_WRAP EDITOR_COLOR_OPERATOR
+#define EDITOR_TEXT_COL 1
 
 char prompted_string[MAX_STRING_LEN];
 char current_prompt[MAX_STRING_LEN];
@@ -113,10 +131,10 @@ void editor_free(void* ptr) {
 // them going through display_tfb_char_cells() so the editor and the console can
 // never disagree about how wide a character is.
 
-// Screen column of the byte at index `bytes` on line s.
-static uint16_t ed_col_of_byte(const char *s, uint16_t bytes) {
-    uint16_t col = 0, at = 0;
-    while(s[at] && at < bytes) {
+// Columns spanned by the bytes [from, to) of line s.
+static uint16_t ed_col_between(const char *s, uint16_t from, uint16_t to) {
+    uint16_t col = 0, at = from;
+    while(s[at] && at < to) {
         uint8_t n = 0;
         uint16_t cp = 0;
         col += display_tfb_char_cells(s + at, &n, &cp);
@@ -167,40 +185,242 @@ static uint16_t ed_prev_byte(const char *s, uint16_t bytes) {
     return prev;
 }
 
-// Colour a character's cells. A fullwidth one is two, and colouring only the
-// left half leaves the right half in whatever colour the previous line left it.
-static void ed_paint_fg(uint16_t y, uint16_t col, uint8_t cells, uint8_t color) {
-    tulip_px_t px = PX(color);
-    for(uint8_t c=0;c<cells;c++) {
-        if(col + c < TFB_COLS) TFBfg[y*TFB_COLS+col+c] = px;
+// ---------------------------------------------------------------------------
+// Wrapping
+//
+// A file line is stored whole and drawn across as many screen rows as it needs.
+// Nothing here scrolls sideways; instead the rows the panel is showing are
+// worked out into vrows[] from (y_offset, y_sub) and everything else -- the
+// painter, the cursor, the arrow keys, the page keys -- reads that table. It is
+// rebuilt whenever the text or the view moves, which is cheap: it walks at most
+// a panel's worth of characters.
+
+typedef struct {
+    uint16_t line;      // index into text_lines
+    uint16_t start;     // first byte of the line shown on this row
+    uint16_t end;       // one past the last
+    uint8_t cont_in;    // this row continues the row above
+    uint8_t cont_out;   // the line carries on past this row
+} ed_vrow_t;
+
+static ed_vrow_t vrows[TFB_ROWS];
+static uint16_t vrow_count = 0;
+
+// Columns of text between the two gutters.
+static uint16_t ed_wrap_width(void) {
+    uint16_t cols = EDITOR_COLS;
+    return (cols > 4) ? (uint16_t)(cols - 2) : 2;
+}
+
+// One past the last byte of the visual row that starts at `start`. Breaking by
+// columns rather than bytes is what keeps a fullwidth character off the seam:
+// it moves to the next row whole rather than being cut in half by it.
+static uint16_t ed_row_end(const char *s, uint16_t start, uint16_t w) {
+    uint16_t at = start, col = 0;
+    while(s[at]) {
+        uint8_t n = 0;
+        uint16_t cp = 0;
+        uint8_t cells = display_tfb_char_cells(s + at, &n, &cp);
+        if(n == 0) n = 1;
+        if(col + cells > w) break;
+        col += cells;
+        at += n;
+    }
+    // A character too wide for a whole row would otherwise wrap into an endless
+    // run of empty ones. Only reachable on a panel a couple of columns wide, but
+    // an editor that hangs is worse than one that overflows a cell.
+    if(at == start && s[at]) {
+        uint8_t n = 0;
+        uint16_t cp = 0;
+        display_tfb_char_cells(s + at, &n, &cp);
+        at += n ? n : 1;
+    }
+    return at;
+}
+
+// Screen rows a line takes: always at least one, so an empty line still has a
+// row to put the cursor on.
+static uint16_t ed_wrap_rows(const char *s) {
+    const uint16_t w = ed_wrap_width();
+    uint16_t at = 0, rows = 0;
+    do {
+        at = ed_row_end(s, at, w);
+        rows++;
+    } while(s[at]);
+    return rows;
+}
+
+// First byte of visual row `sub`, clamped to the last row the line has.
+static uint16_t ed_row_start(const char *s, uint16_t sub) {
+    const uint16_t w = ed_wrap_width();
+    uint16_t at = 0;
+    for(uint16_t i=0;i<sub;i++) {
+        uint16_t next = ed_row_end(s, at, w);
+        if(!s[next]) return at;
+        at = next;
+    }
+    return at;
+}
+
+// Which visual row byte `bx` sits on, and where that row starts. A byte on a
+// wrap point belongs to the row it opens rather than the one it closes, which is
+// what puts the cursor at the head of the next row when you walk onto the seam.
+// The end of the line is the exception: there is no row below to put it on.
+static uint16_t ed_sub_of_byte(const char *s, uint16_t bx, uint16_t *row_start) {
+    const uint16_t w = ed_wrap_width();
+    uint16_t at = 0, sub = 0;
+    while(1) {
+        uint16_t next = ed_row_end(s, at, w);
+        if(bx < next || !s[next]) break;
+        at = next;
+        sub++;
+    }
+    if(row_start) *row_start = at;
+    return sub;
+}
+
+// The byte at column `col` of the row [start, end), or the row's end if the row
+// stops short of it. Landing inside a fullwidth character gives its first byte.
+static uint16_t ed_byte_at_col(const char *s, uint16_t start, uint16_t end, uint16_t col) {
+    uint16_t at = start, c = 0;
+    while(at < end && s[at]) {
+        uint8_t n = 0;
+        uint16_t cp = 0;
+        uint8_t cells = display_tfb_char_cells(s + at, &n, &cp);
+        if(c + cells > col) break;
+        c += cells;
+        at += n ? n : 1;
+    }
+    return at;
+}
+
+// Lay the panel out from (y_offset, y_sub).
+static void ed_build_vrows(void) {
+    const uint16_t max_rows = (EDITOR_STATUS_ROW > 0) ? (uint16_t)EDITOR_STATUS_ROW : 1;
+    const uint16_t w = ed_wrap_width();
+    vrow_count = 0;
+    for(uint16_t l = y_offset; l < lines && vrow_count < max_rows; l++) {
+        const char *s = text_lines[l];
+        uint16_t at = 0, sub = 0;
+        while(1) {
+            uint16_t end = ed_row_end(s, at, w);
+            uint8_t more = s[end] ? 1 : 0;
+            // The rows of the top line that have been scrolled past are walked
+            // but not emitted.
+            if(!(l == y_offset && sub < y_sub)) {
+                if(vrow_count >= max_rows) break;
+                vrows[vrow_count].line = l;
+                vrows[vrow_count].start = at;
+                vrows[vrow_count].end = end;
+                vrows[vrow_count].cont_in = (sub > 0);
+                vrows[vrow_count].cont_out = more;
+                vrow_count++;
+            }
+            if(!more) break;
+            at = end;
+            sub++;
+        }
     }
 }
 
-void editor_highlight_at_row(uint16_t y) {
+// The screen row byte `bx` of line `line` is on, or -1 if it is not on the panel.
+static int16_t ed_row_of_byte(uint16_t line, uint16_t bx) {
+    for(uint16_t r=0;r<vrow_count;r++) {
+        if(vrows[r].line != line) continue;
+        // A byte before the first row shown of this line is above the panel.
+        if(bx < vrows[r].start) return -1;
+        if(bx < vrows[r].end) return (int16_t)r;
+        if(!vrows[r].cont_out) return (int16_t)r;
+    }
+    return -1;
+}
+
+// The first screen row a line occupies, or -1 if none of it is on the panel.
+static int16_t ed_first_row_of_line(uint16_t line) {
+    for(uint16_t r=0;r<vrow_count;r++) if(vrows[r].line == line) return (int16_t)r;
+    return -1;
+}
+
+// Put (line, sub) about half a panel down from the top -- the same place the
+// editor has always landed the cursor when it scrolled. Walking back by visual
+// rows rather than by file lines is what keeps that honest when the lines above
+// wrap.
+static void ed_scroll_to(uint16_t line, uint16_t sub) {
+    const uint16_t want = (uint16_t)EDITOR_STATUS_ROW / 2;
+    uint16_t l = line, sb = sub, n = 0;
+    while(n < want) {
+        if(sb > 0) {
+            sb--;
+        } else if(l > 0) {
+            l--;
+            sb = ed_wrap_rows(text_lines[l]) - 1;
+        } else {
+            break;
+        }
+        n++;
+    }
+    y_offset = l;
+    y_sub = sb;
+}
+
+// Make sure byte `bx` of `line` is on the panel, scrolling if it is not.
+// Returns 1 when the view moved, i.e. when everything has to be repainted.
+static uint8_t ed_ensure_visible(uint16_t line, uint16_t bx) {
+    ed_build_vrows();
+    if(ed_row_of_byte(line, bx) >= 0) return 0;
+    uint16_t sub = ed_sub_of_byte(text_lines[line], bx, NULL);
+    ed_scroll_to(line, sub);
+    ed_build_vrows();
+    if(ed_row_of_byte(line, bx) < 0) {
+        // A single line taller than the whole panel: start the view inside it.
+        y_offset = line;
+        y_sub = sub;
+        ed_build_vrows();
+    }
+    return 1;
+}
+
+
+// Colour a character's cells. A fullwidth one is two, and colouring only the
+// left half leaves the right half in whatever colour the previous line left it.
+// `col` is signed because a character scrolled off to the left lands at a
+// negative column, and the whole of it is then outside the window.
+static void ed_paint_fg(uint16_t y, int32_t col, uint8_t cells, uint8_t color) {
+    tulip_px_t px = PX(color);
+    for(uint8_t c=0;c<cells;c++) {
+        if(col + c >= 0 && col + c < TFB_COLS) TFBfg[y*TFB_COLS+col+c] = px;
+    }
+}
+
+// Colour one visual row. The state machine runs from the start of the line and
+// not from the start of the row, because a string or a comment that opened on an
+// earlier row has to keep its colour across the wrap; only the bytes in
+// [start, end) paint, and the rest arrive at ed_paint_fg() with a negative
+// column, which is where they are dropped.
+static void ed_highlight(uint16_t y, const char *line, uint16_t start, uint16_t end) {
     // {"False", "None", "True", "and", "as", "assert", "break", "class", "continue", "def", 
     //  "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", 
     //  "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"};
     const char operators[]= ":;-/=+-()[]{}\'\".,\\|!@#$%^&*<>?"; // this + space is delims
 
     uint8_t state = 0;
-    // Walk bytes but colour cells: `i` indexes the line, `col` the screen, and a
-    // fullwidth character advances them by different amounts.
-    const char *line = text_lines[y+y_offset];
+    // Both lengths out of the loop: they were called per character, and the
+    // walk over the rows above makes that quadratic in the length of the line.
+    const uint16_t line_len = strlen(line);
+    const uint8_t operator_count = strlen(operators);
+    // Column within this row, counted only once we are inside it.
     uint16_t col = 0;
     // TODO: keywords, function calls a = dog(), etc, kwargs?
-    for(uint16_t i=0;i<strlen(line);) {
+    for(uint16_t i=0;i<line_len;) {
         uint8_t operator_hit = 0;
         char c = line[i];
         uint8_t char_bytes = 0;
         uint16_t char_cp = 0;
         uint8_t char_cells = display_tfb_char_cells(line + i, &char_bytes, &char_cp);
         if(char_bytes == 0) char_bytes = 1;
-        if(col + char_cells > TFB_COLS) break;
-        // Everything below writes TFBfg at `i`; point that at the cell instead.
-        const uint16_t cell = col;
-        //dbg("char %c state %d row %d i %d\n", c, state, y, i);
+        const int32_t cell = (i >= start) ? (int32_t)(EDITOR_TEXT_COL + col) : -1;
         if(!state) { 
-            for(uint8_t j=0;j<strlen(operators);j++) {
+            for(uint8_t j=0;j<operator_count;j++) {
                 if(c==operators[j]) {
                     operator_hit = 1;
                 }
@@ -233,8 +453,9 @@ void editor_highlight_at_row(uint16_t y) {
                 ed_paint_fg(y, cell, char_cells, EDITOR_COLOR_COMMENT);
             } 
         }
+        if(i >= start) col += char_cells;
         i += char_bytes;
-        col += char_cells;
+        if(i >= end) break;
     }
 }
 
@@ -257,6 +478,9 @@ void format_at_row(uint8_t format, int16_t len, uint16_t y) {
 		}
 	}
 }
+// Paints a whole string from column 0, with no gutters and no highlighting.
+// This is the status bar and its prompts; the file's own lines go through
+// ed_paint_vrow().
 void string_at_row(char * s, int16_t len, uint16_t y) {
     //dbg("string at row ###%s### len %d y %d\n", s, len, y);
     if(s!=NULL) {
@@ -279,89 +503,159 @@ void string_at_row(char * s, int16_t len, uint16_t y) {
     		for(uint16_t i=cells;i<TFB_COLS;i++) {
     			TFB[y*TFB_COLS+i] = 0;
     		}
-            if(y!=EDITOR_STATUS_ROW)editor_highlight_at_row(y);
     	}
     }
 }
 
 
-// (Re) paints the entire TFB
+// Paints one visual row: the left gutter, the slice of the line it shows, and
+// the right gutter. The only place that knows what a wrapped line looks like.
+static void ed_paint_vrow(uint16_t y, const ed_vrow_t *v) {
+    if(y >= TFB_ROWS || v->line >= lines) return;
+    char *s = text_lines[v->line];
+    const uint16_t cols = (EDITOR_COLS < TFB_COLS) ? (uint16_t)EDITOR_COLS : (uint16_t)TFB_COLS;
+    const uint16_t last = cols - 1;
+    // Promote the console before placing anything, for the same reason
+    // display_tfb_place_str() does it: the two fonts encode cells differently.
+    display_tfb_promote_for_str(s);
+    // Attributes across the whole visible row first. A cell the text no longer
+    // reaches would otherwise keep whatever colour the last line left on it.
+    for(uint16_t i=0;i<cols;i++) {
+        TFBf[y*TFB_COLS+i] = 0;
+        TFBfg[y*TFB_COLS+i] = PX(EDITOR_COLOR_FG);
+        TFBbg[y*TFB_COLS+i] = PX(EDITOR_COLOR_BG);
+    }
+    // The left gutter is always written, never left as an empty cell:
+    // display_tfb_update() ends a row at its first zero cell, so a blank one here
+    // would hide the whole row.
+    TFB[y*TFB_COLS] = v->cont_in ? TFB_WRAP_IN : 32;
+    // The text, as a byte range. Terminating the line in place is what
+    // string_at_row() does for the status bar and for the same reason: every
+    // placer below this takes a C string.
+    const char saved = s[v->end];
+    s[v->end] = 0;
+    const uint16_t cells = display_tfb_place_str(s + v->start, EDITOR_TEXT_COL, y);
+    s[v->end] = saved;
+    uint16_t at = EDITOR_TEXT_COL + cells;
+    if(v->cont_out) {
+        // Pad out to the right gutter. A row that carries on is full to within a
+        // cell -- the only gap is one a fullwidth character would not fit in --
+        // but it still has to be a space, for the zero-cell reason above.
+        for(uint16_t i=at;i<last;i++) TFB[y*TFB_COLS+i] = 32;
+        TFB[y*TFB_COLS+last] = TFB_WRAP_OUT;
+        at = last + 1;
+    }
+    for(uint16_t i=at;i<TFB_COLS;i++) TFB[y*TFB_COLS+i] = 0;
+    ed_highlight(y, s, v->start, v->end);
+    if(v->cont_in) TFBfg[y*TFB_COLS] = PX(EDITOR_COLOR_WRAP);
+    if(v->cont_out) TFBfg[y*TFB_COLS+last] = PX(EDITOR_COLOR_WRAP);
+}
+
+
+// (Re) paints the text area from row start_at_y down, and the layout with it.
 void paint_tfb(uint16_t start_at_y) {
     const int16_t status_row = EDITOR_STATUS_ROW;
+    ed_build_vrows();
     for(int16_t y=start_at_y;y<status_row;y++) {
-        if(y_offset + y < lines) { 
-	       string_at_row(text_lines[y_offset+y], -1, y);
+        if((uint16_t)y < vrow_count) {
+            ed_paint_vrow((uint16_t)y, &vrows[y]);
         } else {
             clear_row(y);
         }
+    }
+    // The cursor is about to be undone from the cell it was on, by writing back
+    // the colour that cell had before the cursor landed on it -- which a repaint
+    // has just made stale. Take the fresh one, or the undo leaves a miscoloured
+    // cell behind wherever the cursor happened to be standing.
+    if(cursor_row >= start_at_y && cursor_row < (uint16_t)status_row && cursor_col < TFB_COLS) {
+        cursor_fg_under = TFBfg[cursor_row*TFB_COLS+cursor_col];
     }
     display_tfb_update(-1);
 }
 
 
+// Repaint after the line `line_no` changed in place. `rows_before` is how many
+// rows it took before the edit: while that has not changed, nothing below it has
+// moved and only its own rows need painting -- which matters, because this is
+// the path every keystroke takes and a full repaint is a whole screen of pixels.
+static void ed_repaint_line(uint16_t line_no, uint16_t rows_before) {
+    ed_build_vrows();
+    const int16_t first = ed_first_row_of_line(line_no);
+    const uint16_t rows_now = ed_wrap_rows(text_lines[line_no]);
+    if(first < 0 || rows_now != rows_before) {
+        paint_tfb(first < 0 ? 0 : (uint16_t)first);
+        return;
+    }
+    for(uint16_t r=(uint16_t)first; r<(uint16_t)first+rows_now && r<vrow_count; r++) {
+        ed_paint_vrow(r, &vrows[r]);
+        if(r == cursor_row && cursor_col < TFB_COLS) cursor_fg_under = TFBfg[r*TFB_COLS+cursor_col];
+        display_tfb_update((int8_t)r);
+    }
+}
 
-// Move the cursor to pos x,y and scroll the viewport if needed
+
+// Repaint from the first row of `line_no` down: for an edit that added or
+// removed a line, where everything below it has moved.
+static void ed_repaint_from_line(uint16_t line_no) {
+    ed_build_vrows();
+    const int16_t first = ed_first_row_of_line(line_no);
+    paint_tfb(first < 0 ? 0 : (uint16_t)first);
+}
+
+
+
+// Move the cursor to byte x of the file line y rows below the top of the panel,
+// scrolling the view if that is not on screen. `y` counts file lines and not
+// screen rows -- which is what every caller has always passed -- so a line that
+// wraps does not change what any of them has to work out. Where that lands on
+// the screen is the layout's business, not theirs.
 void move_cursor(int16_t x, int16_t y) {
-	// Undo old cursor. Indexed by column, not by cursor_x: the cursor is on the
-	// screen and cursor_x counts bytes into the line.
-	TFBf[cursor_y*TFB_COLS+cursor_col] = 0; 
-	TFBfg[cursor_y*TFB_COLS+cursor_col] = cursor_fg_under;
-    display_tfb_update(cursor_y);
+	// Undo old cursor. Indexed by the screen row and column it was painted at,
+	// which is neither cursor_y (a file line) nor cursor_x (a byte offset).
+	TFBf[cursor_row*TFB_COLS+cursor_col] = 0; 
+	TFBfg[cursor_row*TFB_COLS+cursor_col] = cursor_fg_under;
+    display_tfb_update((int8_t)cursor_row);
 
-	// Move viewport up/down half a screen of visible rows
-	// Move cursor to next/prev line (which would now be in the middle of the screen)
 	const int16_t status_row = EDITOR_STATUS_ROW;
-	if(y < 0) {
-		uint16_t cursor_y_line_was = cursor_y + y_offset;
-		if(y_offset > (status_row/2)) {
-			y_offset = y_offset - status_row/2;
-		} else {
-			y_offset = 0;
-		}
-		cursor_y = (cursor_y_line_was-1) - y_offset;
+	if(lines == 0) return;
+
+	// The line asked for. Clamped rather than trusted: page down hands this a row
+	// past the end of the file on purpose, and search hands it one a long way
+	// above the top.
+	int32_t line_no = (int32_t)y_offset + y;
+	if(line_no < 0) line_no = 0;
+	if(line_no > (int32_t)lines - 1) line_no = (int32_t)lines - 1;
+	char *s = text_lines[line_no];
+	const uint16_t len = strlen(s);
+	if(x < 0) x = 0;
+	uint16_t bx = ((uint32_t)x > (uint32_t)len) ? len : (uint16_t)x;
+	// After a vertical move the byte offset came off a different line, which may
+	// have split its characters up differently.
+	bx = ed_snap_byte(s, bx);
+
+	if(ed_ensure_visible((uint16_t)line_no, bx)) {
 		paint_tfb(0);
-	// >= rather than ==: page down and search both hand this a row that can
-	// overshoot, and landing in the else below would park the cursor off the
-	// bottom of the panel (and, past the buffer, in the next row's memory).
-	} else if(y >= status_row) {
-		uint16_t cursor_y_line_was = cursor_y + y_offset;
-		y_offset = y_offset + status_row/2;
-		cursor_y = (cursor_y_line_was+1) - y_offset;
-		paint_tfb(0);
-	} else {
-		cursor_y = y;
 	}
-	// X scrolling TODO or NI, not sure yet
-	if(x < 0) {
-		dbg("NYI scroll left\n");
-	} else {
-		// x is a byte offset into the line the cursor is now on -- which, after a
-		// vertical move, is not the line it was on when the caller worked x out.
-		// cursor_y is already updated above, so this reads the right one.
-		const char *line = (cursor_y + y_offset < lines) ? text_lines[cursor_y + y_offset] : "";
-		uint16_t col = ed_col_of_byte(line, (uint16_t)x);
-		if(col >= EDITOR_COLS) {
-			// Still no horizontal scrolling, but stopping at the last visible
-			// column beats parking the cursor where it cannot be seen -- and a
-			// tab jump past TFB_COLS used to write into the next row's buffer.
-			dbg("NYI scroll right %d %d\n", x, y);
-		} else {
-			cursor_x = x;
-			cursor_col = col;
-		}
-	}
+	cursor_y = (uint16_t)line_no - y_offset;
+	cursor_x = bx;
+	int16_t r = ed_row_of_byte((uint16_t)line_no, bx);
+	if(r < 0) r = 0;   // cannot happen after ed_ensure_visible(); do not index past the panel if it does
+	cursor_row = (uint16_t)r;
+	cursor_col = EDITOR_TEXT_COL + ed_col_between(s, vrows[r].start, bx);
+	if(cursor_col >= TFB_COLS) cursor_col = TFB_COLS - 1;
+
 	// Put in new cursor 
-    TFBf[cursor_y*TFB_COLS+cursor_col] = FORMAT_INVERSE|FORMAT_FLASH;
+    TFBf[cursor_row*TFB_COLS+cursor_col] = FORMAT_INVERSE|FORMAT_FLASH;
     // Inverse video paints the block from the foreground colour, so this is what
     // makes the editor's cursor orange while the IME has the keyboard -- the same
     // indicator the console shows, because the editor is just as likely to be
     // where you are typing Japanese.
-    cursor_fg_under = TFBfg[cursor_y*TFB_COLS+cursor_col];
-    if(ime_active) TFBfg[cursor_y*TFB_COLS+cursor_col] = IME_CURSOR_COLOR;
+    cursor_fg_under = TFBfg[cursor_row*TFB_COLS+cursor_col];
+    if(ime_active) TFBfg[cursor_row*TFB_COLS+cursor_col] = IME_CURSOR_COLOR;
 
-    if(TFB[cursor_y*TFB_COLS+cursor_col]==0) TFB[cursor_y*TFB_COLS+cursor_col] = 32;
+    if(TFB[cursor_row*TFB_COLS+cursor_col]==0) TFB[cursor_row*TFB_COLS+cursor_col] = 32;
 
-    display_tfb_update(y);
+    display_tfb_update((int8_t)cursor_row);
 
 	// Update status bar
 	char status[TFB_COLS];
@@ -369,11 +663,14 @@ void move_cursor(int16_t x, int16_t y) {
 	float percent = ((float)(cursor_y+y_offset+1) / (float)lines) * 100.0;
     char dirty_char = ' ';
     if(dirty) dirty_char = '*';
+    // The column is the one in the line, not the one on the screen: a wrapped
+    // line puts those two a row's width apart.
+    const uint16_t line_col = ed_col_between(s, 0, bx);
     #ifdef TDECK
     // Smaller screen, less space for text
-	sprintf(status, "%04d / %04d [%02.2f%%] %3d %.10s %c", cursor_y+y_offset+1, lines,  percent, cursor_col, fn, dirty_char);
+	sprintf(status, "%04d / %04d [%02.2f%%] %3d %.10s %c", cursor_y+y_offset+1, lines,  percent, line_col, fn, dirty_char);
     #else
-    sprintf(status, "%04d / %04d [%02.2f%%] %3d %.35s %c", cursor_y+y_offset+1, lines,  percent, cursor_col, fn, dirty_char);
+    sprintf(status, "%04d / %04d [%02.2f%%] %3d %.35s %c", cursor_y+y_offset+1, lines,  percent, line_col, fn, dirty_char);
     #endif    
 	string_at_row(status, strlen(status), status_row);
 	format_at_row(FORMAT_INVERSE, -1, status_row);
@@ -388,29 +685,56 @@ void move_cursor(int16_t x, int16_t y) {
 // cursor moves.
 void editor_refresh_cursor(void) {
     if(!editor_on_screen) return;
-    TFBfg[cursor_y*TFB_COLS+cursor_col] = ime_active ? IME_CURSOR_COLOR : cursor_fg_under;
-    display_tfb_update(cursor_y);
+    TFBfg[cursor_row*TFB_COLS+cursor_col] = ime_active ? IME_CURSOR_COLOR : cursor_fg_under;
+    display_tfb_update((int8_t)cursor_row);
 }
 
+// Both page keys move the view by visual rows, so a screenful is a screenful
+// however much of it is taken up by wrapped lines, and then put the cursor on
+// the row that is now at the top.
 void editor_page_up() {
-	if(y_offset > (EDITOR_ROWS-V_SCROLL_MARGIN)) {
-		y_offset = y_offset - (EDITOR_ROWS-V_SCROLL_MARGIN);
-	} else {
-		y_offset = 0;
+	uint16_t n = (EDITOR_ROWS > V_SCROLL_MARGIN) ? (uint16_t)(EDITOR_ROWS - V_SCROLL_MARGIN) : 1;
+	uint16_t l = y_offset, sb = y_sub;
+	for(uint16_t i=0;i<n;i++) {
+		if(sb > 0) {
+			sb--;
+		} else if(l > 0) {
+			l--;
+			sb = ed_wrap_rows(text_lines[l]) - 1;
+		} else {
+			break;
+		}
 	}
+	y_offset = l;
+	y_sub = sb;
 	paint_tfb(0);
-	move_cursor(cursor_x, 0);
+	// The top row is not always the first row of the line at y_offset -- y_sub
+	// can start the view part way into a line taller than the panel -- so the
+	// line is taken from the row rather than assumed to be y_offset.
+	if(vrow_count) move_cursor(vrows[0].start, (int16_t)vrows[0].line - (int16_t)y_offset);
 }
 
 void editor_page_down() {
-	if(y_offset + (EDITOR_ROWS-V_SCROLL_MARGIN) < lines) {
-		y_offset = y_offset + (EDITOR_ROWS-V_SCROLL_MARGIN);
-		move_cursor(cursor_x, 0);
-	} else {
-		move_cursor(cursor_x, lines-y_offset);
+	uint16_t n = (EDITOR_ROWS > V_SCROLL_MARGIN) ? (uint16_t)(EDITOR_ROWS - V_SCROLL_MARGIN) : 1;
+	uint16_t l = y_offset, sb = y_sub;
+	for(uint16_t i=0;i<n;i++) {
+		uint16_t rows = ed_wrap_rows(text_lines[l]);
+		if(sb + 1 < rows) {
+			sb++;
+		} else if(l + 1 < lines) {
+			l++;
+			sb = 0;
+		} else {
+			break;
+		}
 	}
+	y_offset = l;
+	y_sub = sb;
 	paint_tfb(0);
-
+	// The top row is not always the first row of the line at y_offset -- y_sub
+	// can start the view part way into a line taller than the panel -- so the
+	// line is taken from the row rather than assumed to be y_offset.
+	if(vrow_count) move_cursor(vrows[0].start, (int16_t)vrows[0].line - (int16_t)y_offset);
 }
 
 void save_tfb() {
@@ -619,6 +943,9 @@ void editor_save() {
 void editor_insert_character(int c) {
 	dirty = 1;
 	char * source_line = text_lines[cursor_y + y_offset];
+	// How many rows the line took before the edit. While that does not change,
+	// nothing below it moves and the repaint stays on this line's own rows.
+	const uint16_t rows_before = ed_wrap_rows(source_line);
 	char * dest_line = (char*)editor_malloc(strlen(source_line) + 2);
 	for(uint16_t i=0;i<cursor_x;i++) {
 		dest_line[i] = source_line[i];
@@ -630,7 +957,7 @@ void editor_insert_character(int c) {
 	dest_line[strlen(source_line)+1] = 0;
     editor_free(source_line); 
 	text_lines[cursor_y + y_offset] = dest_line;
-	string_at_row(dest_line, -1, cursor_y);
+	ed_repaint_line(cursor_y + y_offset, rows_before);
 	move_cursor(cursor_x+1, cursor_y);
 }
 
@@ -646,6 +973,7 @@ void editor_insert_string(const char *text) {
     if(text_lines == NULL || lines == 0 || (uint16_t)(cursor_y + y_offset) >= lines) return;
     dirty = 1;
     char *source_line = text_lines[cursor_y + y_offset];
+    const uint16_t rows_before = ed_wrap_rows(source_line);
     uint16_t source_len = strlen(source_line);
     uint16_t add = strlen(text);
     char *dest_line = (char*)editor_malloc(source_len + add + 1);
@@ -655,7 +983,7 @@ void editor_insert_string(const char *text) {
     dest_line[source_len + add] = 0;
     editor_free(source_line);
     text_lines[cursor_y + y_offset] = dest_line;
-    string_at_row(dest_line, -1, cursor_y);
+    ed_repaint_line(cursor_y + y_offset, rows_before);
     move_cursor(cursor_x + add, cursor_y);
 }
 
@@ -670,6 +998,7 @@ void editor_lineend() {
 void editor_backspace() {
 	dirty = 1;
 	char* cur_line = text_lines[cursor_y + y_offset];
+	const uint16_t rows_before = ed_wrap_rows(cur_line);
 	if(cursor_x > 0) {
         // Check if there's a tab / N spaces before us
         uint8_t no_tab = 1;
@@ -685,7 +1014,7 @@ void editor_backspace() {
             for(uint16_t i=cursor_x-EDITOR_TAB_SPACES;i<strlen(cur_line);i++) {
                 cur_line[i] = cur_line[i + EDITOR_TAB_SPACES];
             }
-            string_at_row(cur_line, -1, cursor_y);
+            ed_repaint_line(cursor_y + y_offset, rows_before);
             move_cursor(cursor_x-EDITOR_TAB_SPACES, cursor_y);
         } else {
             // A whole character, which is up to three bytes of UTF-8. Removing
@@ -697,7 +1026,7 @@ void editor_backspace() {
     		for(uint16_t i=prev;i+gone<=line_len;i++) {
 	       		cur_line[i] = cur_line[i + gone];
     		}
-            string_at_row(cur_line, -1, cursor_y);
+            ed_repaint_line(cursor_y + y_offset, rows_before);
             move_cursor(prev, cursor_y);
         }
 	} else {
@@ -727,7 +1056,7 @@ void editor_backspace() {
             editor_free(text_lines);
             editor_free(old_line);
             text_lines = dest_text_lines;
-			paint_tfb(cursor_y-1);
+			ed_repaint_from_line(cursor_y + y_offset - 1);
 
 			// Move the cursor up at the split
 			move_cursor(split, cursor_y-1);
@@ -796,7 +1125,7 @@ void editor_crlf() {
 	text_lines = dest_text_lines;
 
 	// Redraw everything from the split (going down, as scroll)
-	paint_tfb(cursor_y);
+	ed_repaint_from_line(cursor_y + y_offset);
 	// Update cursor
 	move_cursor(tab_count*EDITOR_TAB_SPACES, cursor_y +1);
 }
@@ -804,18 +1133,36 @@ void editor_crlf() {
 
 
 
+// Up and down move by one visual row, not by one file line: with wrapping those
+// are different things, and the row is the one the cursor can see.
 void editor_up() {
-    if(cursor_y+y_offset > 0) {
-        // ed_snap_byte() also clamps to the end of the destination line, which is
-        // what the two-branch version here was for.
-        const char *dest = text_lines[cursor_y-1 + y_offset];
-        move_cursor(ed_snap_byte(dest, cursor_x), cursor_y-1);
+    char *s = text_lines[cursor_y + y_offset];
+    uint16_t row_start = 0;
+    const uint16_t sub = ed_sub_of_byte(s, cursor_x, &row_start);
+    const uint16_t col = ed_col_between(s, row_start, cursor_x);
+    if(sub > 0) {
+        const uint16_t start = ed_row_start(s, sub-1);
+        const uint16_t end = ed_row_end(s, start, ed_wrap_width());
+        move_cursor(ed_byte_at_col(s, start, end, col), cursor_y);
+    } else if(cursor_y + y_offset > 0) {
+        char *d = text_lines[cursor_y + y_offset - 1];
+        const uint16_t start = ed_row_start(d, ed_wrap_rows(d) - 1);
+        move_cursor(ed_byte_at_col(d, start, strlen(d), col), cursor_y-1);
     }
 }
 void editor_down() {
-    if(cursor_y + y_offset < lines-1) {
-        const char *dest = text_lines[cursor_y+1+y_offset];
-        move_cursor(ed_snap_byte(dest, cursor_x), cursor_y+1);
+    char *s = text_lines[cursor_y + y_offset];
+    uint16_t row_start = 0;
+    const uint16_t sub = ed_sub_of_byte(s, cursor_x, &row_start);
+    const uint16_t col = ed_col_between(s, row_start, cursor_x);
+    if(sub + 1 < ed_wrap_rows(s)) {
+        const uint16_t start = ed_row_start(s, sub+1);
+        const uint16_t end = ed_row_end(s, start, ed_wrap_width());
+        move_cursor(ed_byte_at_col(s, start, end, col), cursor_y);
+    } else if(cursor_y + y_offset < lines-1) {
+        char *d = text_lines[cursor_y+1+y_offset];
+        const uint16_t end = ed_row_end(d, 0, ed_wrap_width());
+        move_cursor(ed_byte_at_col(d, 0, end, col), cursor_y+1);
     } 
 }
 
@@ -880,7 +1227,7 @@ void editor_yank() {
     	lines--;
     	// Got a crash here when yanking twice without an unyank
     	editor_free(yanked_line);
-    	paint_tfb(cursor_y);
+    	ed_repaint_from_line(cursor_y + y_offset);
     	move_cursor(0, cursor_y);
     } else {
         editor_backspace();
@@ -903,7 +1250,7 @@ void editor_unyank() {
 		lines++;
 		editor_free(text_lines);
 		text_lines = dest_text_lines;
-		paint_tfb(cursor_y);
+		ed_repaint_from_line(cursor_y + y_offset);
 		move_cursor(0,cursor_y);
         editor_down();
 	}
@@ -930,14 +1277,12 @@ void editor_search(char * search_string) {
                             // it was, keep looking on this line
                             offset=(ret-text_lines[actual_line]+offset)+1;
                         } else {
-                            // A new find, adjust the y_offset and cursor
-                            if(i > EDITOR_STATUS_ROW) { // adjust page a bit 
-                                y_offset = actual_line-10; // show some context
-                            } else {
-                                y_offset = 0;
-                            }
-                            //dbg("new find, offset to %d\n", y_offset);
-                            move_cursor(ret-text_lines[actual_line]+offset, actual_line-y_offset);
+                            // A new find. move_cursor() puts it on screen by
+                            // itself, because it is the only thing that knows how
+                            // many rows the lines above the hit take up. This used
+                            // to guess at ten lines of context and could underflow
+                            // y_offset doing it.
+                            move_cursor(ret-text_lines[actual_line]+offset, (int16_t)actual_line - (int16_t)y_offset);
                             //dbg("moved cursor to x %d y %d\n", ret-text_lines[actual_line]+offset, actual_line-y_offset);
                             found = 1; // we're done
                         }
@@ -1061,8 +1406,12 @@ void editor_start(const char * filename) {
     lines =0;
     dirty = 0;
     y_offset = 0;
+    y_sub = 0;
     cursor_y = 0;
     cursor_x = 0;
+    cursor_col = 0;
+    cursor_row = 0;
+    vrow_count = 0;
     fn[0] = 0;
 
     if(filename != NULL) { 

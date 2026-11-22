@@ -193,9 +193,17 @@ Tulip ships with a text editor, based on pico/nano. It supports syntax highlight
 # Control-O is save as -- will write to new filename given
 # Control-W searches
 # Control-R prompts for a filename to read into the current buffer
+# Control-A / Control-E jump to the start / end of the line
 edit("game.py")
 edit() # no filename
 ```
+
+A line longer than the screen wraps onto the next row rather than running off
+the edge, so all of it can be read and edited. A return arrow in the rightmost
+column marks a row the line carries on past, and one facing the other way in the
+leftmost column marks a row that carries one on. The up and down keys move by screen row, so they walk
+through a wrapped line; Control-A and Control-E still go to the ends of the whole
+line. The column in the status bar is the line's own column, not the screen's.
 
 
 ## User interface

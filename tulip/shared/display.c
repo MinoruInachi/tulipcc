@@ -599,6 +599,47 @@ bool IRAM_ATTR display_bounce_empty(void *bounce_buf, int pos_px, int len_bytes,
     return true;
 }
 
+// One pixel row of one of the editor's wrap markers, in the row builder's own
+// layout: the glyph's leftmost pixel at bit 31.
+//
+// Drawn rather than stored because nothing in any of the six console faces can
+// stand in for it (see TFB_WRAP_OUT in display.h), and drawn from w and h rather
+// than from a bitmap per face because those six cells run from 6x8 to 16x32 and
+// a marker that is only right in one of them is worse than none.
+//
+// The shape is a return arrow: a stem coming down one side, a bar turning across
+// the cell, and an arrowhead on the other side. TFB_WRAP_OUT puts the stem on the
+// right and the head on the left, which is the way a line leaves a row it has
+// filled; TFB_WRAP_IN mirrors it, which is the way the rest of the line comes
+// back in on the row below.
+static uint32_t tfb_wrap_glyph_row(uint16_t glyph, uint8_t w, uint8_t h, uint8_t y) {
+    if(w < 5 || h < 7) return 0;
+    const uint8_t left = 1;
+    const uint8_t right = (uint8_t)(w - 2);
+    const uint8_t mid = (uint8_t)((h * 5) / 8);     // the bar
+    const uint8_t top = (uint8_t)(h / 4);           // where the stem starts
+    const uint8_t out = (glyph == TFB_WRAP_OUT);
+    const uint8_t stem = out ? right : left;
+    // A one pixel head is all a 6x8 or 8x12 cell has room for; taller cells get a
+    // second and third step, or the bar looks like it ends in nothing. Narrow
+    // cells cap it again, because a head wider than half the bar is not a head.
+    uint8_t head_len = (h >= 24) ? 3 : ((h >= 16) ? 2 : 1);
+    const uint8_t room = (uint8_t)((w - 3) / 2);
+    if(head_len > room) head_len = room;
+    if(head_len < 1) head_len = 1;
+    uint32_t bits = 0;
+    if(y >= top && y <= mid) bits |= 0x80000000u >> stem;
+    if(y == mid) {
+        for(uint8_t c = left; c <= right; c++) bits |= 0x80000000u >> c;
+    }
+    for(uint8_t k = 1; k <= head_len; k++) {
+        if((uint16_t)y + k == mid || (y > k && (uint16_t)y - k == mid)) {
+            bits |= 0x80000000u >> (out ? (uint8_t)(left + k) : (uint8_t)(right - k));
+        }
+    }
+    return bits;
+}
+
 // One pixel row of text, built here before being published into bg_tfb.
 static tulip_px_t tfb_scratch_row[H_RES];
 
@@ -673,7 +714,11 @@ void display_tfb_update(int8_t tfb_row_hint) {
 
             // If you're looking at this code just know the unrolled versions were 1.5x faster than loops on esp32s3
             // I'm sure there's more to do but this is the best we could get it for now
-            if(tfb_font == TFB_FONT_PORTFOLIO) {
+            if(glyph == TFB_WRAP_OUT || glyph == TFB_WRAP_IN) {
+                // Drawn, not looked up: no face has these. Ahead of the font
+                // branches because it is the same answer in all of them.
+                data = tfb_wrap_glyph_row(glyph, font_width, font_height, tfb_row_offset_px);
+            } else if(tfb_font == TFB_FONT_PORTFOLIO) {
                 if(glyph >= 32 && glyph <= 255 && tfb_row_offset_px < 8) {
                     data = ((uint32_t)portfolio_glyph_bitmap[(glyph - 32) * 8 + tfb_row_offset_px]) << 24;
                 }
@@ -2634,6 +2679,8 @@ uint16_t display_tfb_read_char(uint16_t x, uint16_t y, char *out) {
     if(x > 0 && TFB[y*TFB_COLS+x] == TFB_WIDE_CONT) x--;
     uint16_t cp = TFB[y*TFB_COLS+x];
     if(cp == TFB_WIDE_CONT) return 0;
+    // The wrap markers are not characters and have no UTF-8 to hand back.
+    if(cp == TFB_WRAP_OUT || cp == TFB_WRAP_IN) return cp;
     if(tfb_font_is_unicode()) {
         convert_ucs_to_utf8(cp, out);
     } else {
