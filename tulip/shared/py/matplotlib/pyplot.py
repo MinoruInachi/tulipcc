@@ -1003,6 +1003,37 @@ def _draw_arrow(tail, tip, color, lw, head_w, head_l, box):
                           int(bx - hx), int(by - hy), color, 1)
 
 
+_native = None
+
+
+def _native_table():
+    """Palette index -> the bytes of one BG pixel, or None where they are equal.
+
+    bg_bitmap() takes the plane's native pixels: one RGB332 byte -- the palette
+    index itself -- on most Tulips, but two bytes of RGB565 on the ESP32-P4
+    boards (Tab5, CoreP4X), where a row of palette indices fails with "bitmap
+    length does not match rectangle".  Rather than redo the palette maths here,
+    let bg_pixel() convert each index -- the same conversion every other
+    drawing call makes, so an image and a bar of the same colour match -- and
+    read it back.  Done once, in the offscreen columns _text_w() measures in.
+    """
+    global _native
+    if _native is None:
+        x = _screen()[0] + 4
+        was = tulip.bg_bitmap(x, 0, 1, 1)
+        n = len(was)
+        if n == 1:
+            _native = False
+        else:
+            t = bytearray(256 * n)
+            for i in range(256):
+                tulip.bg_pixel(x, 0, i)
+                t[i * n:(i + 1) * n] = tulip.bg_bitmap(x, 0, 1, 1)
+            tulip.bg_bitmap(x, 0, 1, 1, was)
+            _native = t
+    return _native or None
+
+
 class _Image(_Artist):
     """imshow(), written a scanline at a time through tulip.bg_bitmap().
 
@@ -1063,7 +1094,8 @@ class _Image(_Artist):
         inv = 0.0 if span == 0 else 1.0 / span
         cmap = self.cmap
         width = cx1 - cx0 + 1
-        row_buf = bytearray(width)
+        native = _native_table()
+        row_buf = bytearray(width if native is None else width * 2)
         dw = dx1 - dx0 + 1
         dh = dy1 - dy0 + 1
 
@@ -1091,10 +1123,16 @@ class _Image(_Artist):
                 src_row = self.data[sr]
                 for i in range(width):
                     pal = cmap((float(src_row[col_of[i]]) - vmin) * inv)
-                    # 0x55 is bg_bitmap's transparency key; shifting one
-                    # palette cell is invisible next to RGB332 quantisation
-                    # and beats a hole in the image.
-                    row_buf[i] = pal + 1 if pal == ALPHA_INDEX else pal
+                    # 0x55 is bg_bitmap's transparency key (its RGB565 pixel
+                    # on a P4); shifting one palette cell is invisible next to
+                    # RGB332 quantisation and beats a hole in the image.
+                    if pal == ALPHA_INDEX:
+                        pal += 1
+                    if native is None:
+                        row_buf[i] = pal
+                    else:
+                        row_buf[2 * i] = native[2 * pal]
+                        row_buf[2 * i + 1] = native[2 * pal + 1]
                 last_src = sr
             tulip.bg_bitmap(cx0, y, width, 1, row_buf)
 
@@ -1156,7 +1194,7 @@ class _Wedges(_Artist):
         bx, by, bw, bh = ax._box
         cx = bx + bw * 0.5
         cy = by + bh * 0.5
-        r = min(bw, bh) * 0.5 * self.radius
+        r = self._fit_radius(bw, bh) * self.radius
         ang = self.startangle
         for i, frac in enumerate(self.fracs):
             sweep = frac * 360.0
@@ -1174,6 +1212,33 @@ class _Wedges(_Artist):
                 _draw_text(self.autopct % (frac * 100.0), tx, ty,
                            self.textcolor, self.font, "center", "center")
             ang += sweep
+
+    def _fit_radius(self, bw, bh):
+        """The largest radius that keeps every label inside the box.
+
+        Labels sit just outside the rim, so a pie that fills the box pushes
+        them past its edge -- off the screen in the bottom row of a grid.
+        """
+        r = min(bw, bh) * 0.5
+        if not self.labels:
+            return r
+        ang = self.startangle
+        for i, frac in enumerate(self.fracs):
+            sweep = frac * 360.0
+            s = self.labels[i] if i < len(self.labels) else None
+            if s:
+                mid = math.radians(ang + sweep * 0.5)
+                c = abs(math.cos(mid))
+                sn = abs(math.sin(mid))
+                if c > 1e-3:
+                    w = _text_w(s, self.font)
+                    r = min(r, (bw * 0.5 - w) / (1.08 * c))
+                if sn > 1e-3:
+                    h = _font_h(_pick_font(s, self.font))
+                    r = min(r, (bh * 0.5 - h * 0.5) / (1.08 * sn))
+            ang += sweep
+        # Long labels on a small axes would leave no pie at all.
+        return max(r, min(bw, bh) * 0.25)
 
     def _wedge(self, cx, cy, r, start, sweep, color):
         n = int(abs(sweep) / self.STEP_DEG) + 1
@@ -1464,10 +1529,12 @@ class Axes:
 
         # Aim for a tick roughly every 110 px across and 60 px down; that is
         # about what the 6x13 tick font needs to stay legible without crowding.
+        # At least three: a subplot on a 480 px screen is under 240 px wide,
+        # and two would round to one step of 5 -- a single labelled tick.
         extent = self._box[2] if is_x else self._box[3]
         target = int(extent // (110 if is_x else 60))
-        if target < 2:
-            target = 2
+        if target < 3:
+            target = 3
         elif target > 12:
             target = 12
         vals, step = _linear_ticks(v0, v1, target)
