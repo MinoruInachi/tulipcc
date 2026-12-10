@@ -289,6 +289,28 @@ static mp_obj_t tulip_amy_send_wire_from_sysex(mp_obj_t message_obj) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(tulip_amy_send_wire_from_sysex_obj, tulip_amy_send_wire_from_sysex);
 
+// tulip.amy_pcm_buffer(preset) -> (samples, channels, samplerate, midinote) for
+// an in-memory PCM preset (load_sample / start_sample), or None otherwise.
+// samples is an int16 memoryview straight over AMY's sample RAM (no copy),
+// frames * channels interleaved. It dangles once the preset is unloaded or
+// reloaded -- use it and drop it. Same as shared/modtulip.c's (which TAB5 does
+// not build); tulip.store_sample() in shared/py/tulip.py is built on it.
+static mp_obj_t tulip_amy_pcm_buffer(mp_obj_t preset_obj) {
+    uint32_t frames = 0, samplerate = 0;
+    uint8_t channels = 0;
+    float midinote = 0;
+    const int16_t *ram = pcm_get_memory_preset(mp_obj_get_int(preset_obj), &frames, &channels, &samplerate, &midinote);
+    if (ram == NULL || frames == 0) { return mp_const_none; }
+    mp_obj_t items[4] = {
+        mp_obj_new_memoryview('h', frames * channels, (void *)ram),
+        mp_obj_new_int(channels),
+        mp_obj_new_int(samplerate),
+        mp_obj_new_float(midinote),
+    };
+    return mp_obj_new_tuple(4, items);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(tulip_amy_pcm_buffer_obj, tulip_amy_pcm_buffer);
+
 // The startup chime. `start` is the tick to play it at; 0 means now.
 static mp_obj_t tulip_amy_bleep(size_t n_args, const mp_obj_t *args) {
     tab5_amy_require_audio();
@@ -3029,6 +3051,7 @@ static const mp_rom_map_elem_t tulip_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_amy_send), MP_ROM_PTR(&tulip_amy_send_obj) },
     { MP_ROM_QSTR(MP_QSTR_amy_message), MP_ROM_PTR(&tulip_amy_message_obj) },
     { MP_ROM_QSTR(MP_QSTR_amy_send_wire_from_sysex), MP_ROM_PTR(&tulip_amy_send_wire_from_sysex_obj) },
+    { MP_ROM_QSTR(MP_QSTR_amy_pcm_buffer), MP_ROM_PTR(&tulip_amy_pcm_buffer_obj) },
     { MP_ROM_QSTR(MP_QSTR_amy_send_sysex), MP_ROM_PTR(&tulip_amy_send_sysex_obj) },
     { MP_ROM_QSTR(MP_QSTR_pcm_load_file), MP_ROM_PTR(&tulip_pcm_load_file_obj) },
     { MP_ROM_QSTR(MP_QSTR_amy_overload_callback), MP_ROM_PTR(&tulip_amy_overload_callback_obj) },
