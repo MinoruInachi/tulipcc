@@ -32,6 +32,19 @@ _LABEL_COLOR = 250
 _STATUS_COLOR = 244
 _ERROR_COLOR = 224
 
+# A compact screen (the CoreP4X's 480x480, touch only): one column, and the
+# session's missing keys in the header. See build_compact().
+_C_PAD = 8
+_C_ROW_H = 52
+_C_ENTRY_H = 44
+_C_LABEL_W = 100
+_C_KEY_W = 46
+_C_KEY_H = 44
+_C_KEY_GAP = 4
+_C_KEYS_X = 64
+_C_CTRL_ON = 3
+_C_CTRL_OFF = 36
+
 
 class SSHTerm:
     def __init__(self, screen):
@@ -70,10 +83,23 @@ class SSHTerm:
         # The callback objects themselves, made once and kept. See take_keyboard().
         self.key_cb = None
         self.pump_cb = None
+        # Compact screen only: the header's session keys, and the one that
+        # makes the next key a control key.
+        self.session_keys = []
+        self.ctrl_button = None
+        self.ctrl = False
 
     # ---------------------------------------------------------------- the form
 
     def build(self):
+        if self.screen.bar is not None:
+            self.build_compact()
+            self.load_config()
+            try:
+                lv.group_focus_obj(self.first_empty())
+            except Exception:
+                pass
+            return
         big = tulip.board() == 'TAB5'
         font = getattr(lv, 'font_montserrat_18' if big else 'font_montserrat_12',
                        lv.font_montserrat_12)
@@ -251,6 +277,223 @@ class SSHTerm:
         for w in self.files_widgets:
             w.add_flag(lv.obj.FLAG.HIDDEN)
 
+    # ------------------------------------------------------- compact screen
+
+    def build_compact(self):
+        """480x480: the two-column form does not fit across, so it is one
+        column, and it scrolls -- with the on-screen keyboard up only the top
+        half is left, and the field being typed into is scrolled into it. The
+        file page is the same fields, buttons and status over the listing."""
+        width, height = tulip.screen_size()
+        height -= tulip.task_bar_size()[1]
+        self.form_h = height
+        font = getattr(lv, 'font_montserrat_18', lv.font_montserrat_12)
+        entry_w = width - 2 * _C_PAD - _C_LABEL_W
+
+        self.form = lv.obj(self.screen.group)
+        self.form.set_size(width, height)
+        self.form.set_pos(0, 0)
+        self.form.set_style_pad_all(_C_PAD, lv.PART.MAIN)
+        self.form.set_style_radius(0, lv.PART.MAIN)
+        self.form.set_style_bg_color(pal_to_lv(self.screen.bg_color), lv.PART.MAIN)
+        self.form.set_style_border_width(0, lv.PART.MAIN)
+        self.form.set_style_text_font(font, 0)
+        self.form.set_scroll_dir(lv.DIR.VER)
+
+        def label_at(text, y, widgets, color=_LABEL_COLOR):
+            lab = lv.label(self.form)
+            lab.set_text(text)
+            lab.set_style_text_color(pal_to_lv(color), 0)
+            lab.set_pos(0, y)
+            widgets.append(lab)
+            return lab
+
+        def entry_at(name, y, w, default, widgets):
+            entry = lv.textarea(self.form)
+            entry.set_one_line(True)
+            entry.set_size(w, _C_ENTRY_H)
+            entry.set_pos(_C_LABEL_W, y)
+            # A one-line field shows a bar down its right edge otherwise.
+            entry.set_scrollbar_mode(lv.SCROLLBAR_MODE.OFF)
+            entry.set_text(default)
+            entry.add_event_cb(self.field_focus_cb, lv.EVENT.FOCUSED, None)
+            # Touch only: tapping a field is the way to the keyboard.
+            entry.add_event_cb(self.field_clicked_cb, lv.EVENT.CLICKED, None)
+            self.fields[name] = entry
+            widgets.append(entry)
+            return entry
+
+        def button_at(text, x, y, w, cb, widgets):
+            b = lv.button(self.form)
+            b.set_size(w, _C_ENTRY_H)
+            b.set_pos(x, y)
+            lab = lv.label(b)
+            lab.set_text(text)
+            lab.center()
+            b.add_event_cb(cb, lv.EVENT.CLICKED, None)
+            widgets.append(b)
+            return b
+
+        rows = (('host', 'Host', ''), ('user', 'User', ''),
+                ('password', 'Password', ''), ('key', 'Key file', ''),
+                ('port', 'Port', '22'))
+        for i, (name, text, default) in enumerate(rows):
+            y = i * _C_ROW_H
+            label_at(text, y + 10, self.login_widgets)
+            entry = entry_at(name, y, entry_w if name != 'port' else 120,
+                             default, self.login_widgets)
+            if name == 'password':
+                entry.set_password_mode(True)
+            entry.add_event_cb(self.connect_cb, lv.EVENT.READY, None)
+
+        y = len(rows) * _C_ROW_H + 4
+        self.connect_button = button_at('Connect', 0, y, 140, self.connect_cb,
+                                        self.login_widgets)
+        button_at(lv.SYMBOL.KEYBOARD, 150, y, 64, self.keyboard_cb, self.login_widgets)
+        button_at(lv.SYMBOL.DIRECTORY + ' Files', 224, y, 120, self.files_cb,
+                  self.login_widgets)
+        self.status = label_at('', y + _C_ROW_H + 4, self.login_widgets, _STATUS_COLOR)
+        self.status.set_width(width - 2 * _C_PAD)
+        self.status.set_long_mode(0)   # LV_LABEL_LONG_WRAP
+        self.set_status('A password or a key file. In a session, ~. hangs up.')
+
+        # The file page.
+        entry_at('remote', 0, entry_w, '', self.files_widgets)
+        entry_at('local', _C_ROW_H, entry_w, ssh.user_path(''), self.files_widgets)
+        label_at('Remote', 10, self.files_widgets)
+        label_at('Local', _C_ROW_H + 10, self.files_widgets)
+        y = 2 * _C_ROW_H + 4
+        x = 0
+        for text, w, cb in ((lv.SYMBOL.LEFT + ' Login', 108, self.login_cb),
+                            ('Get', 76, self.get_cb), ('Put', 76, self.put_cb),
+                            ('List', 76, self.list_cb),
+                            (lv.SYMBOL.KEYBOARD, 64, self.keyboard_cb)):
+            button_at(text, x, y, w, cb, self.files_widgets)
+            x += w + 6
+        y += _C_ROW_H + 4
+        self.file_status = label_at('Get fetches Remote into Local; Put sends Local to Remote.',
+                                    y, self.files_widgets, _STATUS_COLOR)
+        self.file_status.set_width(width - 2 * _C_PAD)
+        self.file_status.set_long_mode(0)
+        y += 52
+        box_w = width - 2 * _C_PAD
+        box = lv.obj(self.form)
+        box.set_pos(0, y)
+        box.set_size(box_w, height - 2 * _C_PAD - y)
+        box.set_style_bg_color(pal_to_lv(self.screen.bg_color), lv.PART.MAIN)
+        box.set_scroll_dir(lv.DIR.VER)
+        self.files_widgets.append(box)
+        self.listing = lv.label(box)
+        self.listing.set_width(box_w - 30)
+        self.listing.set_long_mode(0)
+        self.listing.set_style_text_color(pal_to_lv(_LABEL_COLOR), 0)
+        self.listing.set_text('List shows the remote directory named above, '
+                              'or the login directory if that is empty.')
+        for w in self.files_widgets:
+            w.add_flag(lv.obj.FLAG.HIDDEN)
+
+        self.build_session_keys()
+
+    def build_session_keys(self):
+        """The keys a terminal needs that the on-screen keyboard has not got,
+        in the header, for while a session is up: the keyboard itself, Ctrl
+        (for the next key), Esc, Tab, and up and down."""
+        bar_h = tulip.task_bar_size()[1]
+        x = _C_KEYS_X
+        for text, key in ((lv.SYMBOL.KEYBOARD, 'kb'), ('Ctrl', 'ctrl'),
+                          ('Esc', 27), ('Tab', 9), (lv.SYMBOL.UP, 259),
+                          (lv.SYMBOL.DOWN, 258)):
+            b = lv.button(self.screen.bar)
+            b.set_size(_C_KEY_W, _C_KEY_H)
+            b.set_pos(x, (bar_h - _C_KEY_H) // 2)
+            b.set_style_radius(6, lv.PART.MAIN)
+            b.set_style_shadow_width(0, lv.PART.MAIN)
+            b.set_style_pad_all(0, lv.PART.MAIN)
+            lab = lv.label(b)
+            lab.set_text(text)
+            lab.set_style_text_font(lv.font_montserrat_18, 0)
+            lab.center()
+            b.add_event_cb(lambda e, key=key: self.session_key_cb(key),
+                           lv.EVENT.CLICKED, None)
+            b.add_flag(lv.obj.FLAG.HIDDEN)
+            if key == 'ctrl':
+                self.ctrl_button = b
+            self.session_keys.append(b)
+            x += _C_KEY_W + _C_KEY_GAP
+        self.set_ctrl(False)
+
+    def show_session_keys(self, show):
+        for b in self.session_keys:
+            if show:
+                b.remove_flag(lv.obj.FLAG.HIDDEN)
+                # The console has just been cleared under them.
+                b.invalidate()
+            else:
+                b.add_flag(lv.obj.FLAG.HIDDEN)
+        self.set_ctrl(False)
+
+    def set_ctrl(self, on):
+        self.ctrl = on
+        if self.ctrl_button is not None:
+            self.ctrl_button.set_style_bg_color(
+                pal_to_lv(_C_CTRL_ON if on else _C_CTRL_OFF), lv.PART.MAIN)
+
+    def session_key_cb(self, key):
+        if self.client is None:
+            return
+        if key == 'kb':
+            tulip.keyboard()
+        elif key == 'ctrl':
+            self.set_ctrl(not self.ctrl)
+        else:
+            self.keys.append(key)
+
+    def field_clicked_cb(self, e):
+        field = e.get_target_obj()
+        self.last_field = field
+        if self.soft_kb() is None:
+            self.open_keyboard(field)
+        else:
+            self.fit_form()
+
+    def soft_kb(self):
+        try:
+            import ui
+            return ui.lv_soft_kb
+        except (ImportError, AttributeError):
+            return None
+
+    def open_keyboard(self, field):
+        tulip.keyboard(field)
+        kb = self.soft_kb()
+        if kb is not None:
+            # It also closes from its own key, which deletes it.
+            kb.add_event_cb(lambda e: self.fit_form(0), lv.EVENT.DELETE, None)
+        self.fit_form()
+
+    def close_keyboard(self):
+        if self.soft_kb() is not None:
+            tulip.keyboard()
+
+    def fit_form(self, kb_h=None):
+        """Keep the form above the on-screen keyboard, with the field being
+        typed into in view."""
+        if self.form is None:
+            return
+        if kb_h is None:
+            kb = self.soft_kb()
+            kb_h = 0
+            if kb is not None:
+                kb.update_layout()
+                kb_h = kb.get_height()
+        try:
+            self.form.set_height(self.form_h - kb_h)
+            if kb_h and self.last_field is not None:
+                self.form.update_layout()
+                self.last_field.scroll_to_view(0)
+        except lv.LvReferenceError:
+            pass        # the app is being torn down
+
     def set_status(self, text, color=_STATUS_COLOR):
         if self.status is not None:
             self.status.set_style_text_color(pal_to_lv(color), 0)
@@ -271,6 +514,14 @@ class SSHTerm:
 
     def keyboard_cb(self, e):
         import ui
+        if self.screen.bar is not None:
+            if self.soft_kb() is not None:
+                self.close_keyboard()
+            else:
+                if self.last_field is None:
+                    self.last_field = self.first_empty()
+                self.open_keyboard(self.last_field)
+            return
         # Pressing this button moved the focus onto the button, so the field to
         # type into is the one that had it before -- or, nothing having been
         # tapped yet, the one build() started on.
@@ -309,6 +560,10 @@ class SSHTerm:
             self.file_status.set_text(text)
 
     def show_page(self, files):
+        if self.screen.bar is not None:
+            # It types into a field that is about to be hidden.
+            self.close_keyboard()
+            self.form.scroll_to_y(0, 0)
         for w in self.login_widgets:
             if files:
                 w.add_flag(lv.obj.FLAG.HIDDEN)
@@ -480,6 +735,14 @@ class SSHTerm:
         self.client = client
         # The password stays only as long as the form is on screen.
         self.fields['password'].set_text('')
+        compact = self.screen.bar is not None
+        if compact:
+            # The form's keyboard types into the form; the session's is
+            # opened from the header.
+            self.close_keyboard()
+            # The console starts under the header, as the editor's does, so
+            # the window the remote is told about has to be the shorter one.
+            tulip.tfb_top(tulip.task_bar_size()[1])
         try:
             self.size = tulip.tfb_size()
             cols, rows = self.size
@@ -506,6 +769,8 @@ class SSHTerm:
         # \r in front of it is the pty's job, and the pty is not in this line.
         tulip.term_start()
         sys.stdout.write('-- ssh %s@%s --\r\n' % (self.value('user'), self.value('host')))
+        if compact:
+            self.show_session_keys(True)
         self.take_keyboard()
 
     def disconnect(self, why=None):
@@ -514,6 +779,9 @@ class SSHTerm:
             return                      # already back at the form
         self.release_keyboard()
         self.poller = None
+        if self.screen.bar is not None:
+            self.close_keyboard()
+            self.show_session_keys(False)
         ended = False
         if self.client is not None:
             try:
@@ -531,6 +799,8 @@ class SSHTerm:
                              % ('' if why is None else ': ' + why))
         self.screen.keep_tfb = False
         tulip.tfb_stop()
+        if self.screen.bar is not None:
+            tulip.tfb_top(0)
         if self.form is not None:
             self.form.remove_flag(lv.obj.FLAG.HIDDEN)
             self.set_status('Disconnected' if why is None else why)
@@ -568,6 +838,13 @@ class SSHTerm:
         if self.line_start and k == ord('~'):
             self.tilde = True
             return b''
+        if self.ctrl:
+            # The header's Ctrl, for the key after it: a letter (either case)
+            # or one of @[\]^_ becomes its control code; anything else is sent
+            # as it is and the Ctrl is spent.
+            self.set_ctrl(False)
+            if 64 <= k < 127:
+                k &= 0x1f
         out = ssh.key_bytes(k, flags)
         self.line_start = out in (b'\r', b'\n')
         return out
@@ -649,6 +926,10 @@ class SSHTerm:
             self.take_keyboard()
 
     def deactivate(self, screen):
+        # The keyboard is a child of this screen: put it away while the
+        # console is still this app's, or the REPL comes back cut short.
+        if self.screen.bar is not None:
+            self.close_keyboard()
         # Switching away leaves the session open but stops reading it -- the
         # remote fills the window and waits, which is what a backgrounded
         # terminal does anyway. Terminal mode goes with it: whatever has the
@@ -678,5 +959,8 @@ def run(screen):
     screen.activate_callback = term.activate
     screen.deactivate_callback = term.deactivate
     screen.quit_callback = term.quit
+    # The on-screen keyboard came up or went away over the session: the
+    # console has a different number of rows, and the remote is told.
+    screen.tfb_resize_callback = lambda s: term.check_size()
     term.build()
     screen.present()
