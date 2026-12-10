@@ -1711,9 +1711,9 @@ ESP-IDF のエラー名）と、`frames`・`seconds`・拡張子が不正なと�
 返ります。
 
 
-## microSD カード（Tab5 のみ）
+## microSD カード（Tab5・CoreP4X）
 
-Tab5 には microSD スロットが内蔵されています。`tulip.sd_mount()` でカードを
+Tab5 と CoreP4X には microSD スロットが内蔵されています。`tulip.sd_mount()` でカードを
 立ち上げて `/sd` にマウントすると、あとは通常のファイルシステムの一部として
 `os` や `open()` から `/sd/...` を普通に扱えます。
 
@@ -1728,7 +1728,7 @@ tulip.sd_info()                  # {'mount': '/sd', 'sectors': 61175808, 'sector
 tulip.sd_unmount()               # アンマウントしてカードの電源を落とす
 ```
 
-`sd_mount(path="/sd", width=4, freq=20_000_000)` — `width=1` は遅いものの、
+`sd_mount(path="/sd", width=4, freq=None)` — Tab5 では `freq` の既定値は 20 MHz です。`width=1` は遅いものの、
 4bit でカードが認識されないときの安全側フォールバックです。マウント済みの状態で
 再度呼ぶと、再マウントはせず既存のマウントパスをそのまま返します。`sd_info()` は
 未マウント時に `None` を返し、`capacity` はカードの生の容量、`free`/`total` は
@@ -1739,6 +1739,13 @@ tulip.sd_unmount()               # アンマウントしてカードの電源を
 なく MicroPython の `machine.SDCard` ブロックデバイス（ピンは CLK=43／CMD=44／
 D0-3=39-42、電源は P4 内蔵 LDO チャンネル 4）を使っているため、Tulip 本体の
 フラッシュファイルシステムと共存できます。
+
+CoreP4X では、M5 純正ファームウェアと同じく SPI モード（CS=50、MOSI=7、MISO=8、
+CLK=10）で動かします。SD ホストのペリフェラルは Wi-Fi アドオンとの通信に使われて
+いるためです。`width` は無視され、`freq` の既定値は 10 MHz です（書き込み約
+470 KB/s、読み出し約 880 KB/s）。`freq=16_000_000` にするとおよそ倍になり、
+試したカードでは問題なく動きました。20 MHz は使えません。エラーにならないまま、
+読んだデータがゼロになります。
 
 
 ## モーションセンサー / IMU（Tab5 のみ）

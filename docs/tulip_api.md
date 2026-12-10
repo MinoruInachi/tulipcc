@@ -1797,9 +1797,9 @@ error name for a failure to start) and `ValueError` for a bad `frames`,
 `seconds` or filename extension.
 
 
-## microSD card (Tab5 only)
+## microSD card (Tab5 and CoreP4X)
 
-The Tab5 has a built-in microSD slot. `tulip.sd_mount()` brings it up and mounts
+The Tab5 and the CoreP4X have a built-in microSD slot. `tulip.sd_mount()` brings it up and mounts
 it at `/sd`, after which it is a normal part of the filesystem -- use `os`,
 `open()`, etc. against `/sd/...`:
 
@@ -1814,7 +1814,8 @@ tulip.sd_info()                  # {'mount': '/sd', 'sectors': 61175808, 'sector
 tulip.sd_unmount()               # unmount and power the card down
 ```
 
-`sd_mount(path="/sd", width=4, freq=20_000_000)` -- `width=1` is a slower but more
+`sd_mount(path="/sd", width=4, freq=None)` -- on the Tab5 `freq` defaults to
+20 MHz, and `width=1` is a slower but more
 forgiving fallback if a card won't enumerate at 4-bit. Calling it again while
 already mounted just returns the existing mount path (it does not remount).
 `sd_info()` returns `None` when nothing is mounted; `capacity` is the raw card
@@ -1825,6 +1826,12 @@ The card must be inserted before `sd_mount()` -- an empty slot raises
 `machine.SDCard` block device (pins CLK=43/CMD=44/D0-3=39-42, powered by the P4
 on-chip LDO channel 4), not the BSP's FAT mount, so it coexists with Tulip's own
 flash filesystem.
+
+On the CoreP4X the card runs in SPI mode (CS=50, MOSI=7, MISO=8, CLK=10), as M5's
+own firmware does: the SD host peripheral belongs to the Wi-Fi add-on's link.
+`width` is ignored there and `freq` defaults to 10 MHz -- about 470 KB/s writing
+and 880 KB/s reading. `freq=16_000_000` roughly doubles that and was reliable on
+the card tested; 20 MHz is not: reads come back as zeros without an error.
 
 
 ## Motion sensor / IMU (Tab5 only)

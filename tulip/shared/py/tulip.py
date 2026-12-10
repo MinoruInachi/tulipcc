@@ -199,7 +199,7 @@ def root_dir():
     except:
         return "/"
 
-# --- microSD card (Tab5 only) -------------------------------------------------
+# --- microSD card (Tab5 and CoreP4X) -----------------------------------------
 # The Tab5's built-in microSD slot is driven through MicroPython's machine.SDCard
 # block device (not the BSP's bsp_sdcard_mount, which pulls in ESP-IDF FATFS and
 # clashes with MicroPython's own oofatfs at link time). Pins come from the M5Stack
@@ -207,21 +207,33 @@ def root_dir():
 # channel 4 (ldo=4 is mandatory -- omitting it resets the board). The SDCard object
 # is kept in a module global so the GC can't collect it (its __del__ releases the
 # LDO and unpowers the card).
+#
+# The CoreP4X's slot is on GPIO 7/8/10 with CS on 50, and M5 drives it in SPI
+# mode: the SDMMC host is ESP-Hosted's, for the Wi-Fi add-on. SPI tops out lower
+# than it looks -- at 20 MHz block reads came back as zeros with no error at all,
+# so a corrupt read would pass unnoticed. 16 MHz read and wrote 4 MB intact on
+# the card tried; 10 MHz is the default for the margin.
 _sd_card = None
 
-def sd_mount(path="/sd", width=4, freq=20_000_000):
-    # Mount the Tab5 microSD card at `path`. width=4 (fast) or 1. Returns the mount
-    # path; if already mounted, returns the existing path without remounting.
+def sd_mount(path="/sd", width=4, freq=None):
+    # Mount the microSD card at `path`. On the Tab5 width=4 (fast) or 1; the
+    # CoreP4X's card is in SPI mode and ignores it. Returns the mount path; if
+    # already mounted, returns the existing path without remounting.
     global _sd_card
-    if board() != "TAB5":
-        raise OSError("sd_mount is Tab5 only")
+    if board() not in ("TAB5", "COREP4X"):
+        raise OSError("sd_mount is Tab5 and CoreP4X only")
     if _sd_card is not None:
         return _sd_card[1]
-    if width not in (1, 4):
-        raise ValueError("width must be 1 or 4")
     import machine, vfs
-    data = (39, 40, 41, 42) if width == 4 else (39,)
-    sd = machine.SDCard(slot=0, width=width, sck=43, cmd=44, data=data, ldo=4, freq=freq)
+    if board() == "COREP4X":
+        sd = machine.SDCard(slot=2, sck=10, miso=8, mosi=7, cs=50,
+                            freq=freq or 10_000_000)
+    else:
+        if width not in (1, 4):
+            raise ValueError("width must be 1 or 4")
+        data = (39, 40, 41, 42) if width == 4 else (39,)
+        sd = machine.SDCard(slot=0, width=width, sck=43, cmd=44, data=data, ldo=4,
+                            freq=freq or 20_000_000)
     try:
         if sd.ioctl(1, 0) != 0:  # card init; -1 usually means no card inserted
             raise OSError("no SD card / init failed")
@@ -233,7 +245,7 @@ def sd_mount(path="/sd", width=4, freq=20_000_000):
     return path
 
 def sd_unmount():
-    # Unmount the Tab5 microSD card and release the SDCard/LDO. Safe to call when
+    # Unmount the microSD card and release the SDCard (and the Tab5's LDO). Safe to call when
     # nothing is mounted.
     global _sd_card
     if _sd_card is None:
