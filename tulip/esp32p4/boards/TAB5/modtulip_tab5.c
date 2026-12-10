@@ -193,7 +193,11 @@ uint32_t tab5_touch_cb_retry_count(void) {
 }
 
 static mp_obj_t tulip_board(void) {
+#ifdef COREP4X
+    return mp_obj_new_str("COREP4X", 7);
+#else
     return mp_obj_new_str("TAB5", 4);
+#endif
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(tulip_board_obj, tulip_board);
 

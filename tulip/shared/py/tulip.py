@@ -12,6 +12,16 @@ import amy
 # board, but wifi() and upgrade() below still read it out of the module scope.
 import time
 
+# The ESP32-P4 boards. They share one port (tulip/esp32p4, the TAB5 sources):
+# LVGL drawn over the BG plane, a touch panel instead of a mouse, ESP-Hosted
+# Wi-Fi. Test this, not board() == "TAB5", for anything that follows from that
+# port; keep board() == "TAB5" for what is really the Tab5's own hardware or its
+# 1280x720 screen. Defined ahead of the ui import below, which reads it.
+P4_BOARDS = ("TAB5", "COREP4X")
+
+def is_p4():
+    return board() in P4_BOARDS
+
 if board() != 'AMYBOARD' and board() != "AMYBOARD_WEB" and board() != "AMYBOARD_VCV":
     from tulip_graphics import *
     from ui import *
@@ -21,13 +31,18 @@ def sys():
     return root_dir()+"sys/"
 
 # The I2C bus on the Grove socket, which the m5*.py accessory drivers use.
-# Everywhere but the Tab5 that is hardware I2C 0. The Tab5 has none to spare --
-# 0 is its keyboard, 1 its internal bus, and machine.I2C() on either aborts the
-# chip -- so its Port A (G53 SDA / G54 SCL) is driven with SoftI2C.
+# Everywhere but the P4 boards that is hardware I2C 0. The Tab5 has none to
+# spare -- 0 is its keyboard, 1 its internal bus, and machine.I2C() on either
+# aborts the chip -- so its Port A (G53 SDA / G54 SCL) is driven with SoftI2C.
+# The CoreP4X's internal bus is also I2C 1, held by the C side; its Port A is
+# G18 SDA / G16 SCL.
 def grove_i2c(freq=400000):
     if board() == 'TAB5':
         from machine import SoftI2C, Pin
         return SoftI2C(scl=Pin(54), sda=Pin(53), freq=freq)
+    if board() == 'COREP4X':
+        from machine import SoftI2C, Pin
+        return SoftI2C(scl=Pin(16), sda=Pin(18), freq=freq)
     from machine import I2C
     return I2C(0, freq=freq)
 
@@ -288,9 +303,9 @@ def get_latest_release(pr=None, repo=None, tag=None):
             base = 'https://amyboard-pr-%d.vercel.app/firmware' % pr
             return ('%s/amyboard-firmware-AMYBOARD.bin' % base, 'pr-%d' % pr,
                     '%s/amyboard-sys.bin' % base, 'pr-%d' % pr)
-        if board() == "TAB5":
+        if is_p4():
             # The fork has no Vercel PR previews, so there is nothing to fetch.
-            print("upgrade(pr=...) is not available on Tab5; only the rolling release is published.")
+            print("upgrade(pr=...) is not available on %s; only the rolling release is published." % board())
             return (None, None, None, None)
         base = 'https://tulip-pr-%d.vercel.app/firmware' % pr
         return ('%s/tulip-firmware-%s.bin' % (base, board()), 'pr-%d' % pr,
@@ -446,8 +461,8 @@ def upgrade(pr=None, repo=None, tag=None):
 # It's not incredibly accurate, but good enough for a "four-bar" battery indicator
 # Things should turn off around 3.1V
 def battery(n=5):
-    if(board()=='TAB5'):
-        # The INA226 across the 2S pack, not an ADC divider: ~6-8.4V, not ~3-4.2V.
+    if is_p4():
+        # Tab5: the INA226 across the 2S pack, not an ADC divider: ~6-8.4V, not ~3-4.2V.
         return battery_status()['voltage'] or 0
     if(board()=='TULIP4_R11'):
         pin = 3
@@ -617,7 +632,7 @@ def wifi(ssid, passwd, wait_timeout=10, country=None):
             _tulip.wifi_country(country)
         elif hasattr(network, 'country'):
             network.country(country)
-    if board() == "TAB5":
+    if is_p4():
         if sta_if.isconnected() and sta_if.config('ssid') == ssid:
             return sta_if.ifconfig()[0]
         # ESP-Hosted may auto-connect using its saved config when STA starts.

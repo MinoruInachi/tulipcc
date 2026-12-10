@@ -25,12 +25,35 @@
 #include "pie_blend_tab5.h"
 #include "pins.h"
 #include "tab5_revision.h"
+#ifdef COREP4X
+#include "corep4x_board.h"
+#endif
 
 static const char *TAG = "TAB5-DISPLAY";
 
 #define TAB5_BRIDGE_CHUNK_ROWS 12
+#ifdef COREP4X
+/* The CoreP4X's 480x480 panel scans out upside down against the way the
+ * board is held, so each strip goes onto it turned 180 degrees: strip row y
+ * lands at panel row V_RES-1-y, mirrored left to right. (Turning the panel's
+ * own scan direction round instead, with MADCTL, shook the picture and lost
+ * half the top row.) */
+#define TAB5_SHARED_RENDER_W COREP4X_LCD_H_RES
+#define TAB5_SHARED_RENDER_H COREP4X_LCD_V_RES
+#define P4_PANEL_H_RES COREP4X_LCD_H_RES
+#define P4_PANEL_V_RES COREP4X_LCD_V_RES
+#define P4_PANEL_ROTATED 0
+#define P4_PANEL_FLIP_180 1
+#else
 #define TAB5_SHARED_RENDER_W 1280
 #define TAB5_SHARED_RENDER_H 720
+/* The Tab5's panel is 720x1280 portrait; Tulip's landscape frame is rotated
+ * onto it. */
+#define P4_PANEL_H_RES BSP_LCD_H_RES
+#define P4_PANEL_V_RES BSP_LCD_V_RES
+#define P4_PANEL_ROTATED 1
+#define P4_PANEL_FLIP_180 0
+#endif
 /* L1 and L2 lines are both 64B on this target (CONFIG_CACHE_*_CACHE_LINE_64B). */
 #define TAB5_CACHE_LINE_BYTES 64
 #define TAB5_REPL_TRANSPARENT_BG 0x55
@@ -69,8 +92,8 @@ bool tab5_repl_menu_icon_touch_event(int16_t shared_x, int16_t shared_y, bool up
 static void tab5_clear_boot_background(void)
 {
     // Fill with a stable solid tone to avoid test-pattern artifacts.
-    for (uint16_t y = 0; y < BSP_LCD_V_RES; y++) {
-        for (uint16_t x = 0; x < BSP_LCD_H_RES; x++) {
+    for (uint16_t y = 0; y < P4_PANEL_V_RES; y++) {
+        for (uint16_t x = 0; x < P4_PANEL_H_RES; x++) {
             (void)x;
             display_set_bg_pixel_pal(x, y, 9);
         }
@@ -86,16 +109,16 @@ static bool tab5_scaffold_bounce_empty(void *bounce_buf, int pos_px, int len_byt
     }
 
     uint16_t *out = (uint16_t *)bounce_buf;
-    const int row0 = pos_px / BSP_LCD_H_RES;
-    const int rows = len_bytes / (BSP_LCD_H_RES * (int)sizeof(uint16_t));
+    const int row0 = pos_px / P4_PANEL_H_RES;
+    const int rows = len_bytes / (P4_PANEL_H_RES * (int)sizeof(uint16_t));
 
     for (int r = 0; r < rows; r++) {
         const int y = row0 + r;
-        for (int x = 0; x < BSP_LCD_H_RES; x++) {
+        for (int x = 0; x < P4_PANEL_H_RES; x++) {
             /* Eight red bars, a blue ramp scrolling down them: RGB565. */
-            const uint16_t bar = (uint16_t)((x * 8) / BSP_LCD_H_RES);
+            const uint16_t bar = (uint16_t)((x * 8) / P4_PANEL_H_RES);
             const uint16_t anim = (uint16_t)((y + (int)(s_bridge_frame_id & 0x1f)) & 0x1f);
-            out[r * BSP_LCD_H_RES + x] = (uint16_t)((bar << 13) | anim);
+            out[r * P4_PANEL_H_RES + x] = (uint16_t)((bar << 13) | anim);
         }
     }
 
@@ -218,8 +241,8 @@ static SemaphoreHandle_t s_vsync_sem = NULL;
 /* A slice waits for a frame that has no damage of its own (see below). If every
  * frame has some, it cannot wait for ever. */
 #define TAB5_FORCED_SLICE_MAX_FRAMES (TAB5_FORCED_SLICE_FRAMES * 8)
-static int s_provider_width = BSP_LCD_H_RES;
-static int s_provider_height = BSP_LCD_V_RES;
+static int s_provider_width = P4_PANEL_H_RES;
+static int s_provider_height = P4_PANEL_V_RES;
 static bool s_shared_provider_active = false;
 static uint32_t s_bridge_frames = 0;
 static volatile uint32_t s_display_task_entries = 0;
@@ -287,8 +310,8 @@ static void tab5_use_scaffold_provider(const char *reason)
 {
     tab5_set_render_provider_with_geometry(tab5_scaffold_bounce_empty,
                                            tab5_scaffold_frame_done,
-                                           BSP_LCD_H_RES,
-                                           BSP_LCD_V_RES);
+                                           P4_PANEL_H_RES,
+                                           P4_PANEL_V_RES);
     s_shared_provider_active = false;
     s_bridge_fallbacks++;
     if (reason != NULL) {
@@ -299,7 +322,7 @@ static void tab5_use_scaffold_provider(const char *reason)
 void tab5_set_render_provider(tab5_render_bounce_empty_fn_t bounce_empty_cb,
                               tab5_render_frame_done_fn_t frame_done_cb)
 {
-    tab5_set_render_provider_with_geometry(bounce_empty_cb, frame_done_cb, BSP_LCD_H_RES, BSP_LCD_V_RES);
+    tab5_set_render_provider_with_geometry(bounce_empty_cb, frame_done_cb, P4_PANEL_H_RES, P4_PANEL_V_RES);
 }
 
 void tab5_set_render_provider_with_geometry(tab5_render_bounce_empty_fn_t bounce_empty_cb,
@@ -464,14 +487,28 @@ static bool tab5_ppa_issue(const uint16_t *src, void *dst_fb, int y_start, int r
         },
         .out = {
             .buffer = dst_fb,
-            .buffer_size = (uint32_t)BSP_LCD_H_RES * BSP_LCD_V_RES * sizeof(uint16_t),
-            .pic_w = BSP_LCD_H_RES,
-            .pic_h = BSP_LCD_V_RES,
+            .buffer_size = (uint32_t)P4_PANEL_H_RES * P4_PANEL_V_RES * sizeof(uint16_t),
+            .pic_w = P4_PANEL_H_RES,
+            .pic_h = P4_PANEL_V_RES,
+#if P4_PANEL_ROTATED
             .block_offset_x = (uint32_t)y_start,
             .block_offset_y = 0,
+#elif P4_PANEL_FLIP_180
+            .block_offset_x = 0,
+            .block_offset_y = (uint32_t)(P4_PANEL_V_RES - y_start - rows),
+#else
+            .block_offset_x = 0,
+            .block_offset_y = (uint32_t)y_start,
+#endif
             .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
         },
+#if P4_PANEL_ROTATED
         .rotation_angle = PPA_SRM_ROTATION_ANGLE_90,
+#elif P4_PANEL_FLIP_180
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_180,
+#else
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+#endif
         .scale_x = 1.0f,
         .scale_y = 1.0f,
         .mode = PPA_TRANS_MODE_NON_BLOCKING,
@@ -544,10 +581,23 @@ static void tab5_cpu_rotate_chunk(uint16_t *dst_fb, const uint16_t *src, int y_s
         return;
     }
     const int W = s_provider_width;
+#if P4_PANEL_FLIP_180
+    for (int r = 0; r < rows; r++) {
+        uint16_t *d = dst_fb + (size_t)(P4_PANEL_V_RES - 1 - (y_start + r)) * P4_PANEL_H_RES + (W - 1);
+        const uint16_t *sr = src + (size_t)r * W;
+        for (int x = 0; x < W; x++) {
+            *d-- = sr[x];
+        }
+    }
+    return;
+#elif !P4_PANEL_ROTATED
+    memcpy(dst_fb + (size_t)y_start * P4_PANEL_H_RES, src, (size_t)W * rows * sizeof(uint16_t));
+    return;
+#endif
     for (int bx = 0; bx < W; bx += 32) {
         const int xe = (bx + 32 < W) ? bx + 32 : W;
         for (int x = bx; x < xe; x++) {
-            uint16_t *drow = dst_fb + (size_t)(W - 1 - x) * BSP_LCD_H_RES + y_start;
+            uint16_t *drow = dst_fb + (size_t)(W - 1 - x) * P4_PANEL_H_RES + y_start;
             const uint16_t *s = src + x;
             for (int r = 0; r < rows; r++) {
                 *drow++ = *s;
@@ -563,10 +613,10 @@ static void tab5_render_bridge_tick_native(void)
         return;
     }
 
-    for (int y = 0; y < BSP_LCD_V_RES; y += TAB5_BRIDGE_CHUNK_ROWS) {
-        const int rows = (y + TAB5_BRIDGE_CHUNK_ROWS <= BSP_LCD_V_RES) ? TAB5_BRIDGE_CHUNK_ROWS : (BSP_LCD_V_RES - y);
-        const int pixels = BSP_LCD_H_RES * rows;
-        if (!s_render_bounce_empty(s_chunk565[0], y * BSP_LCD_H_RES, pixels * (int)sizeof(uint16_t), NULL)) {
+    for (int y = 0; y < P4_PANEL_V_RES; y += TAB5_BRIDGE_CHUNK_ROWS) {
+        const int rows = (y + TAB5_BRIDGE_CHUNK_ROWS <= P4_PANEL_V_RES) ? TAB5_BRIDGE_CHUNK_ROWS : (P4_PANEL_V_RES - y);
+        const int pixels = P4_PANEL_H_RES * rows;
+        if (!s_render_bounce_empty(s_chunk565[0], y * P4_PANEL_H_RES, pixels * (int)sizeof(uint16_t), NULL)) {
             ESP_LOGW(TAG, "render bounce callback returned false at y=%d", y);
             s_native_callback_failures++;
             if (s_shared_provider_active) {
@@ -575,7 +625,7 @@ static void tab5_render_bridge_tick_native(void)
             break;
         }
 
-        esp_lcd_panel_draw_bitmap(tab5_lcd_handles.panel, 0, y, BSP_LCD_H_RES, y + rows, s_chunk565[0]);
+        esp_lcd_panel_draw_bitmap(tab5_lcd_handles.panel, 0, y, P4_PANEL_H_RES, y + rows, s_chunk565[0]);
     }
 
     (void)s_render_frame_done();
@@ -777,7 +827,7 @@ static void tab5_render_bridge_tick_rotated(int band_y0, int band_y1)
         s_phase = TAB5_PHASE_PRESENT;
         /* The buffer already lives inside the panel's framebuffer set, so this
          * is a cache write-back plus a framebuffer index switch -- no copy. */
-        esp_lcd_panel_draw_bitmap(tab5_lcd_handles.panel, 0, 0, BSP_LCD_H_RES, BSP_LCD_V_RES, target_fb);
+        esp_lcd_panel_draw_bitmap(tab5_lcd_handles.panel, 0, 0, P4_PANEL_H_RES, P4_PANEL_V_RES, target_fb);
         s_us_present = (uint32_t)(esp_timer_get_time() - t_pres);
         s_presented_this_frame = true;
         if (s_dsi_fb_count > 1) {
@@ -797,10 +847,12 @@ static void tab5_render_bridge_tick_rotated(int band_y0, int band_y1)
 
 static void tab5_render_bridge_tick_rows(int y0, int y1)
 {
-    if (s_provider_width == BSP_LCD_H_RES && s_provider_height == BSP_LCD_V_RES) {
+#if P4_PANEL_ROTATED
+    if (s_provider_width == P4_PANEL_H_RES && s_provider_height == P4_PANEL_V_RES) {
         tab5_render_bridge_tick_native();
         return;
     }
+#endif
 
     tab5_render_bridge_tick_rotated(y0, y1);
 }
@@ -834,6 +886,7 @@ static bool tab5_on_refresh_done(esp_lcd_panel_handle_t panel,
 #define TAB5_LCD_CMD_SLPOUT 0x11
 #define TAB5_SLPOUT_SETTLE_MS 120
 
+#ifndef COREP4X
 static esp_err_t tab5_display_new_st7121(bsp_lcd_handles_t *out)
 {
     ESP_RETURN_ON_ERROR(bsp_feature_enable(BSP_FEATURE_LCD, true), TAG, "LCD power failed");
@@ -872,8 +925,8 @@ static esp_err_t tab5_display_new_st7121(bsp_lcd_handles_t *out)
         .in_color_format = LCD_COLOR_FMT_RGB565,
         .num_fbs = CONFIG_BSP_LCD_DPI_BUFFER_NUMS,
         .video_timing = {
-            .h_size = BSP_LCD_H_RES,
-            .v_size = BSP_LCD_V_RES,
+            .h_size = P4_PANEL_H_RES,
+            .v_size = P4_PANEL_V_RES,
             .hsync_pulse_width = 2,
             .hsync_back_porch = 40,
             .hsync_front_porch = 40,
@@ -908,15 +961,28 @@ static esp_err_t tab5_display_new_st7121(bsp_lcd_handles_t *out)
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(out->panel), TAG, "Panel init failed");
 
     ESP_LOGI(TAG, "ST7121 display initialized with resolution %dx%d",
-             BSP_LCD_H_RES, BSP_LCD_V_RES);
+             P4_PANEL_H_RES, P4_PANEL_V_RES);
     return ESP_OK;
 }
+#endif /* !COREP4X */
 
 void tab5_display_start(void)
 {
     if (tab5_display_started) {
         return;
     }
+
+#ifdef COREP4X
+    memset(&tab5_lcd_handles, 0, sizeof(tab5_lcd_handles));
+    s_display_owned_locally = true;
+    s_display_new_err = corep4x_display_new(&tab5_lcd_handles.mipi_dsi_bus,
+                                            &tab5_lcd_handles.io,
+                                            &tab5_lcd_handles.panel);
+    if (s_display_new_err != ESP_OK) {
+        ESP_LOGE(TAG, "CoreP4X display start failed: %s", esp_err_to_name(s_display_new_err));
+        return;
+    }
+#else
 
     const tab5_board_revision_t rev = tab5_detect_board_revision();
     const bsp_display_config_t cfg = {
@@ -951,6 +1017,7 @@ void tab5_display_start(void)
         esp_lcd_panel_io_tx_param(tab5_lcd_handles.io, TAB5_LCD_CMD_SLPOUT, NULL, 0);
         vTaskDelay(pdMS_TO_TICKS(TAB5_SLPOUT_SETTLE_MS));
     }
+#endif /* COREP4X */
 
     s_disp_on_err = esp_lcd_panel_disp_on_off(tab5_lcd_handles.panel, true);
 
@@ -987,7 +1054,9 @@ void tab5_display_start(void)
 
     tab5_ppa_client_open();
 
+#ifndef COREP4X
     bsp_display_backlight_on();
+#endif
     brightness = 5;
     tab5_display_brightness(brightness);
     tab5_display_started = true;
@@ -1017,7 +1086,9 @@ void tab5_display_stop(void)
         }
         s_display_owned_locally = false;
     } else {
+#ifndef COREP4X
         bsp_display_delete();
+#endif
     }
     tab5_render_bridge_buffers_deinit();
     s_dsi_fb[0] = NULL;
@@ -1073,7 +1144,11 @@ void tab5_display_brightness(unsigned char amount)
             percent = 100;
         }
     }
+#ifdef COREP4X
+    corep4x_set_backlight(percent);
+#else
     bsp_display_brightness_set(percent);
+#endif
 }
 
 void run_tab5_display(void *arg)

@@ -1,0 +1,22 @@
+
+# ---- M5Stack CoreP4X overrides, appended after boards/TAB5/sdkconfig.board ----
+
+# The CoreP4X carries an ESP32-P4 rev v3.x (esptool reports v3.2). A build for
+# rev < v3 -- which is what the Tab5 needs -- will not boot on it, and this one
+# will not boot on a Tab5. M5's own firmware sets the same minimum.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=n
+CONFIG_ESP32P4_REV_MIN_1=n
+CONFIG_ESP32P4_REV_MIN_300=y
+CONFIG_ESP32P4_REV_MIN_FULL=300
+
+# Wi-Fi and BLE come from the optional Stamp-AddOn C6 For P4, on SDIO slot 1
+# with these pins (M5's m5_corep4_pinmap.h and its factory sdkconfig).
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CLK_SLOT_1=43
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CMD_SLOT_1=44
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D0_SLOT_1=45
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D1_4BIT_BUS_SLOT_1=46
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D2_4BIT_BUS_SLOT_1=47
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1=48
+CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=42
+
+CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME="Tulip CoreP4X"

@@ -14,6 +14,9 @@
 #include "freertos/semphr.h"
 
 #include "bsp/m5stack_tab5.h"
+#ifdef COREP4X
+#include "corep4x_board.h"
+#endif
 #include "../../../../amy/src/amy.h"
 
 static const char *TAG = "tab5_mic";
@@ -158,7 +161,11 @@ esp_err_t tab5_mic_start(int gain_db) {
     if (s_mic == NULL) {
         // Programs the ES7210 over the BSP's shared I2C and hands back a device
         // bound to the RX half of the already-running full-duplex I2S.
+#ifdef COREP4X
+        s_mic = corep4x_audio_codec_microphone_init();
+#else
         s_mic = bsp_audio_codec_microphone_init();
+#endif
         if (s_mic == NULL) {
             ESP_LOGE(TAG, "microphone codec init failed");
             return ESP_FAIL;

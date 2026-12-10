@@ -201,7 +201,11 @@ extern const unsigned char portfolio_glyph_bitmap[1792];
 // We assume we can store 16 unique 32x32 sprite tiles, you can swap these out from RAM
 #define SPRITE_RAM_BYTES (32*32*SPRITES)
 
-#if defined(TAB5)
+#if defined(COREP4X)
+// M5Stack CoreP4X: 480x480 square ST7102 panel (defines TAB5 too).
+#define H_RES 480
+#define V_RES 480
+#elif defined(TAB5)
 #define H_RES 1280
 #define V_RES 720
 #elif defined(TDECK)

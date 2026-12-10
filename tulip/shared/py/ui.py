@@ -23,7 +23,7 @@ lv_launcher = None
 # shared task bar buttons come out around 20px square, which is under 3mm on its
 # 7" panel and easy to miss. Scale the task bar and the launcher up there only;
 # every other board drives these with a mouse or the keyboard and is unchanged.
-_touch_ui = tulip.board() == "TAB5"
+_touch_ui = tulip.is_p4()
 # lvgl only builds the sizes enabled in lv_conf.h (8/12/18/24/36), and the stub
 # backend carries fewer still, so fall back rather than fail to import.
 _task_bar_font = getattr(lv, "font_montserrat_24", lv.font_montserrat_12) if _touch_ui else lv.font_montserrat_12
@@ -89,7 +89,7 @@ current_app_string = "repl"
 # into bg, where painting an opaque background is how a screen covers whatever the
 # last app left behind, so none of this applies.
 LV_ALPHA = 0x55
-_lvgl_overlays_bg = tulip.board() == "TAB5"
+_lvgl_overlays_bg = tulip.is_p4()
 
 
 def _screen_bg_color(screen):
@@ -151,7 +151,7 @@ def repl_background(image=_repl_background_unset, x=0, y=0, color=9):
 
 # Returns the keypad indev
 def get_keypad_indev():
-    if tulip.board() == "TAB5":
+    if tulip.is_p4():
         return None
     nobody = lv.indev_t()
     a = nobody.get_next()
@@ -437,7 +437,7 @@ class UIScreen():
         lv.screen_load(self.screen)
 
         if(self.handle_keyboard):
-            if tulip.board() == "TAB5":
+            if tulip.is_p4():
                 self.kb_group.set_default()
             else:
                 keypad_indev = get_keypad_indev()
@@ -682,7 +682,7 @@ def launcher(ignore=True):
         return
     lv_launcher = lv.list(UIElement.temp_screen)
     lv_launcher.add_flag(lv.obj.FLAG.HIDDEN)
-    launcher_height = tulip.screen_size()[1] * 2 // 3 if tulip.board() == "TAB5" else 140
+    launcher_height = tulip.screen_size()[1] * 2 // 3 if tulip.is_p4() else 140
     lv_launcher.set_size(_launcher_width_px, launcher_height)
     lv_launcher.set_align(lv.ALIGN.BOTTOM_RIGHT)
     lv_launcher.set_style_text_font(_launcher_font,0)
@@ -714,7 +714,7 @@ def launcher(ignore=True):
     b_ssh.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
     b_power = lv_launcher.add_button(lv.SYMBOL.POWER,"Reset")
     b_power.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    if tulip.board() == "TAB5":
+    if tulip.is_p4():
         # Pad the rows out into finger-sized targets before measuring, so the
         # height below still lands on a whole button.
         for i in range(lv_launcher.get_child_count()):

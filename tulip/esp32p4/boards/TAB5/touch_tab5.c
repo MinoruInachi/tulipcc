@@ -17,12 +17,22 @@
 #include "touch_tab5.h"
 #include "display_tab5.h"
 #include "tab5_revision.h"
+#ifdef COREP4X
+#include "corep4x_board.h"
+#endif
 
 static const char *TAG = "TAB5-TOUCH";
 
+#ifdef COREP4X
+/* Square, and the touch axes match the screen's once the driver has mirrored
+ * both (corep4x_touch_new), so no rotation either. */
+#define TAB5_SHARED_UI_W COREP4X_LCD_H_RES
+#define TAB5_SHARED_UI_H COREP4X_LCD_V_RES
+#else
 #define TAB5_PANEL_W 720
 #define TAB5_SHARED_UI_W 1280
 #define TAB5_SHARED_UI_H 720
+#endif
 
 /* The touch controllers are specified well past 400kHz, and the BSP's default
  * of 100kHz put ~12ms of blocking I2C in front of every sample -- the ST7123
@@ -82,8 +92,13 @@ float touch_y_scale = 1.0f;
 
 static void tab5_touch_to_shared_xy(int16_t panel_x, int16_t panel_y, int16_t *shared_x, int16_t *shared_y)
 {
+#ifdef COREP4X
+    int16_t x = panel_x + touch_x_delta;
+    int16_t y = (int16_t)((float)panel_y * touch_y_scale) + touch_y_delta;
+#else
     int16_t x = (int16_t)(TAB5_SHARED_UI_W - 1) - panel_y + touch_x_delta;
     int16_t y = (int16_t)((float)panel_x * touch_y_scale) + touch_y_delta;
+#endif
 
     if (x < 0) {
         x = 0;
@@ -151,6 +166,29 @@ esp_err_t tab5_touch_init(void)
         return ESP_OK;
     }
 
+#ifdef COREP4X
+    esp_err_t err = ESP_FAIL;
+    s_touch_int_driven = true;
+    for (int attempt = 1; attempt <= TAB5_TOUCH_INIT_ATTEMPTS; attempt++) {
+        s_touch_init_attempts = (uint32_t)attempt;
+        esp_lcd_touch_config_t tp_cfg = {
+            .int_gpio_num = COREP4X_TOUCH_INT,
+            .levels = {
+                .reset = 0,
+                .interrupt = 0,
+            },
+            .interrupt_callback = tab5_touch_isr,
+        };
+        err = corep4x_touch_new(&tp_cfg, &s_touch);
+        if (err == ESP_OK && s_touch != NULL) {
+            break;
+        }
+        s_touch = NULL;
+        ESP_LOGW(TAG, "Touch init attempt %d/%d failed: %s",
+                 attempt, TAB5_TOUCH_INIT_ATTEMPTS, esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(TAB5_TOUCH_INIT_RETRY_MS));
+    }
+#else
     esp_err_t err = bsp_i2c_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "bsp_i2c_init failed: %s", esp_err_to_name(err));
@@ -238,6 +276,7 @@ esp_err_t tab5_touch_init(void)
             vTaskDelay(pdMS_TO_TICKS(TAB5_TOUCH_INIT_RETRY_MS));
         }
     }
+#endif /* COREP4X */
 
     if (err != ESP_OK || s_touch == NULL) {
         s_touch_init_err = (err == ESP_OK) ? ESP_FAIL : err;

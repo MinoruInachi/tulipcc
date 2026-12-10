@@ -21,15 +21,31 @@ list(APPEND IDF_COMPONENTS
 # User C DSP (shared/user_c_dsp.c) loads the code it compiles with elf_loader.
 list(APPEND IDF_COMPONENTS espressif__elf_loader)
 
+# The Tab5 sources -- and the LVGL font and global headers next to them -- live
+# in boards/TAB5 for every ESP32-P4 board. A board other than the Tab5 (the
+# CoreP4X) sets TULIP_P4_COMMON_DIR to that directory in its mpconfigboard.cmake.
+if(NOT TULIP_P4_COMMON_DIR)
+	set(TULIP_P4_COMMON_DIR ${MICROPY_BOARD_DIR})
+endif()
+if(NOT TULIP_P4_COMMON_DIR STREQUAL MICROPY_BOARD_DIR)
+	# The qstr preprocessing reads its include path at configure time, so the
+	# Tab5 directory has to be on it before esp32_common.cmake runs.
+	list(APPEND MICROPY_CPP_INC_EXTRA ${TULIP_P4_COMMON_DIR})
+endif()
+
 include(../esp32_common.cmake)
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+	if(NOT TULIP_P4_COMMON_DIR STREQUAL MICROPY_BOARD_DIR)
+		# The board's own files include the Tab5 headers by name.
+		target_include_directories(${COMPONENT_LIB} PRIVATE ${TULIP_P4_COMMON_DIR})
+	endif()
 	find_package(Python3 REQUIRED COMPONENTS Interpreter)
 	find_program(TAB5_C_PREPROCESSOR clang REQUIRED)
 
 	set(TAB5_LV_BINDINGS_DIR ${CMAKE_CURRENT_LIST_DIR}/../../../lv_binding_micropython_tulip)
 	set(TAB5_LVGL_DIR ${CMAKE_CURRENT_LIST_DIR}/../managed_components/lvgl__lvgl)
-	set(TAB5_LV_FONTS_HEADER ${MICROPY_BOARD_DIR}/lv_fonts_tab5.h)
+	set(TAB5_LV_FONTS_HEADER ${TULIP_P4_COMMON_DIR}/lv_fonts_tab5.h)
 	set(TAB5_LV_PP ${CMAKE_CURRENT_BINARY_DIR}/tab5_lvgl.pp)
 	set(TAB5_LV_MPY ${CMAKE_CURRENT_BINARY_DIR}/tab5_lv_mpy.c)
 
@@ -44,7 +60,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
 			-include ${TAB5_LV_FONTS_HEADER}
 			-I ${TAB5_LV_BINDINGS_DIR}/pycparser/utils/fake_libc_include
 			-I ${TAB5_LVGL_DIR}
-			-I ${MICROPY_BOARD_DIR}
+			-I ${TULIP_P4_COMMON_DIR}
 			${TAB5_LVGL_DIR}/lvgl.h
 			-o ${TAB5_LV_PP}
 		DEPENDS
@@ -87,7 +103,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
 	# idf_component_register; the lvgl component does not, and every one of its
 	# sources reaches it through lv_global.h.
 	idf_component_get_property(TAB5_LVGL_LIB lvgl__lvgl COMPONENT_LIB)
-	target_include_directories(${TAB5_LVGL_LIB} PUBLIC ${MICROPY_BOARD_DIR})
+	target_include_directories(${TAB5_LVGL_LIB} PUBLIC ${TULIP_P4_COMMON_DIR})
 
 	# User C DSP: the runtime and its on-device RISC-V compiler. Added here
 	# rather than to MICROPY_SOURCE_BOARD so they stay out of the qstr pass --

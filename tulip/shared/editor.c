@@ -658,7 +658,8 @@ void move_cursor(int16_t x, int16_t y) {
     display_tfb_update((int8_t)cursor_row);
 
 	// Update status bar
-	char status[TFB_COLS];
+	// Room for gcc's worst case of the format below; clamped to TFB_COLS when shown.
+	char status[400];
 	// TODO, padding better 
 	float percent = ((float)(cursor_y+y_offset+1) / (float)lines) * 100.0;
     char dirty_char = ' ';
@@ -670,9 +671,14 @@ void move_cursor(int16_t x, int16_t y) {
     // Smaller screen, less space for text
 	sprintf(status, "%04d / %04d [%02.2f%%] %3d %.10s %c", cursor_y+y_offset+1, lines,  percent, line_col, fn, dirty_char);
     #else
-    sprintf(status, "%04d / %04d [%02.2f%%] %3d %.35s %c", cursor_y+y_offset+1, lines,  percent, line_col, fn, dirty_char);
+    // Up to 35 characters of the filename, fewer on a narrow screen (the
+    // rest of the line takes ~28 columns).
+    const int fn_width = (TFB_COLS - 28) < 35 ? (TFB_COLS - 28) : 35;
+    snprintf(status, sizeof(status), "%04d / %04d [%02.2f%%] %3d %.*s %c", cursor_y+y_offset+1, lines,  percent, line_col, fn_width, fn, dirty_char);
     #endif    
-	string_at_row(status, strlen(status), status_row);
+	size_t status_len = strlen(status);
+	if(status_len > TFB_COLS) status_len = TFB_COLS;
+	string_at_row(status, status_len, status_row);
 	format_at_row(FORMAT_INVERSE, -1, status_row);
     display_tfb_update(status_row);
 

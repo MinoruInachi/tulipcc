@@ -12,6 +12,9 @@
 #include "freertos/task.h"
 
 #include "bsp/m5stack_tab5.h"
+#ifdef COREP4X
+#include "corep4x_board.h"
+#endif
 #include "../../../../amy/src/amy.h"
 
 #include "audio_tab5.h"
@@ -501,11 +504,19 @@ void tab5_audio_init(void)
         .slot_cfg = I2S_STD_PHILIP_SLOT_DEFAULT_CONFIG(
             I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
+#ifdef COREP4X
+            .mclk = COREP4X_I2S_MCLK,
+            .bclk = COREP4X_I2S_BCLK,
+            .ws = COREP4X_I2S_WS,
+            .dout = COREP4X_I2S_DOUT,
+            .din = COREP4X_I2S_DIN,
+#else
             .mclk = BSP_I2S_MCLK,
             .bclk = BSP_I2S_SCLK,
             .ws = BSP_I2S_LCLK,
             .dout = BSP_I2S_DOUT,
             .din = BSP_I2S_DSIN,
+#endif
             .invert_flags = {
                 .mclk_inv = false,
                 .bclk_inv = false,
@@ -513,13 +524,21 @@ void tab5_audio_init(void)
             },
         },
     };
+#ifdef COREP4X
+    esp_err_t ret = corep4x_audio_init(&i2s_config);
+#else
     esp_err_t ret = bsp_audio_init(&i2s_config);
+#endif
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "Audio I2S init failed: %s", esp_err_to_name(ret));
         return;
     }
 
+#ifdef COREP4X
+    s_speaker = corep4x_audio_codec_speaker_init();
+#else
     s_speaker = bsp_audio_codec_speaker_init();
+#endif
     if (s_speaker == NULL) {
         ESP_LOGW(TAG, "Speaker codec init failed");
         return;
@@ -699,6 +718,11 @@ bool tab5_audio_set_speaker_volume(int volume)
 
 bool tab5_audio_jack_level(bool *level)
 {
+#ifdef COREP4X
+    /* No headphone jack on the CoreP4X. */
+    *level = false;
+    return true;
+#endif
     static bool configured;
     esp_io_expander_handle_t io = bsp_io_expander_init();
     if (io == NULL) {

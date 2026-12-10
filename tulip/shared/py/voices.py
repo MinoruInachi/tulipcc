@@ -422,7 +422,7 @@ def activate(screen):
     # Synchronize the patch selector item in case editor changed patch.
     if app.channels.selected is not None:
         sync_ui_for_channel(int(app.channels.button_texts[app.channels.selected]))
-    if tulip.board() == "TAB5":
+    if tulip.is_p4():
         lv.refr_now(lv.display_get_default())
         redraw(app)
     else:
