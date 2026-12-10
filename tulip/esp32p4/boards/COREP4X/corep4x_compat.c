@@ -7,6 +7,9 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_hosted.h"
 
 #include "corep4x_board.h"
 #include "power_tab5.h"
@@ -19,12 +22,60 @@ static const char *TAG = "COREP4X-COMPAT";
 // ---------------------------------------------------------------------------
 // Power (power_tab5.h)
 
+// Wi-Fi and BLE come from the optional Stamp-AddOn C6. Its ESP-Hosted firmware
+// (2.12.1 on the unit here) leaves the C6's BT controller off until the host
+// starts it -- the Tab5's C6 firmware starts it by itself -- and MicroPython's
+// NimBLE never does, so BLE.active(True) timed out waiting for the controller.
+// Start it here, in the background: the RPC waits for the SDIO link, and on a
+// board without the add-on nothing ever answers.
+static void coprocessor_bt_task(void *arg)
+{
+    // Started at once, the controller never came up: the link reports itself
+    // up before the C6 will take a request, so wait a moment and then retry
+    // each step rather than giving up on its first failure.
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_hosted_coprocessor_fwver_t ver = {0};
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < 40 && err != ESP_OK; i++) {
+        err = esp_hosted_get_coprocessor_fwversion(&ver);
+        if (err != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(250));
+        }
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "No Wi-Fi/BLE co-processor answers (Stamp-AddOn C6 not fitted?)");
+        vTaskDelete(NULL);
+        return;
+    }
+    err = ESP_FAIL;
+    for (int i = 0; i < 10 && err != ESP_OK; i++) {
+        err = esp_hosted_bt_controller_init();
+        if (err != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
+    }
+    if (err == ESP_OK) {
+        err = ESP_FAIL;
+        for (int i = 0; i < 10 && err != ESP_OK; i++) {
+            err = esp_hosted_bt_controller_enable();
+            if (err != ESP_OK) {
+                vTaskDelay(pdMS_TO_TICKS(500));
+            }
+        }
+    }
+    ESP_LOGI(TAG, "C6 firmware %u.%u.%u, BT controller %s",
+             (unsigned)ver.major1, (unsigned)ver.minor1, (unsigned)ver.patch1,
+             err == ESP_OK ? "on" : "failed");
+    vTaskDelete(NULL);
+}
+
 void tab5_power_init(void)
 {
     esp_err_t err = corep4x_board_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Board init failed: %s", esp_err_to_name(err));
     }
+    xTaskCreatePinnedToCore(coprocessor_bt_task, "c6_bt", 4096, NULL, 5, NULL, 0);
 }
 
 void tab5_power_enable_display(void)

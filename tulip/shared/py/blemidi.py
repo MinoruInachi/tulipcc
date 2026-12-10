@@ -270,8 +270,15 @@ def _packets(data, payload=20, now_ms=None):
     return packets
 
 
+def _default_name():
+    # What a Mac or an iPad lists the instrument as.
+    return 'Tulip CoreP4X' if tulip.board() == 'COREP4X' else 'Tulip Tab5'
+
+
 class BLEMidi:
-    def __init__(self, name='Tulip Tab5'):
+    def __init__(self, name=None):
+        if name is None:
+            name = _default_name()
         self.name = name
         self._ble = bluetooth.BLE()
         # Only ever bring the stack up once per boot. modbluetooth's
