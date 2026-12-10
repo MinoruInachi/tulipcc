@@ -77,8 +77,33 @@ _BLACK_KEY_SEMITONES = (1, 3, 6, 8, 10)
 BASE_NOTE = 48
 
 
+# On a compact screen (the CoreP4X's 480x480) two octaves of 57px keys do not
+# fit, and squeezing them to 34px makes keys too thin to play. It gets an octave
+# and the next C instead, as wide as the screen, and the Play page picks which
+# octave that is.
+COMPACT_WHITE_KEYS = 8
+COMPACT_PIANO_H = 160
+OCTAVE_NAMES = ["C1", "C2", "C3", "C4", "C5"]
+
+
+def _compact():
+    return getattr(tulip, "compact_screen", lambda: False)()
+
+
+def key_metrics(screen_w):
+    """(white key width, number of white keys)."""
+    if _compact():
+        return (screen_w // COMPACT_WHITE_KEYS, COMPACT_WHITE_KEYS)
+    octaves = max(2, (screen_w - 80) // OCTAVE_W)
+    return (WHITE_KEY_W, 7 * octaves)
+
+
 def piano_geometry(screen_w, screen_h):
     """(x, y, w, h) for the keyboard: 2 octaves at 1024x600, 3 at 1280x720."""
+    if _compact():
+        key_w, keys = key_metrics(screen_w)
+        w = key_w * keys
+        return ((screen_w - w) // 2, screen_h - COMPACT_PIANO_H, w, COMPACT_PIANO_H)
     octaves = max(2, (screen_w - 80) // OCTAVE_W)
     w = octaves * OCTAVE_W
     # The original left 112px to the left of the keys and 114 to the right, so
@@ -96,27 +121,35 @@ def redraw(app):
     # Since redraw is not within app.run() we are not guaranteed to be in the cwd of the app.
     # luckily, tulip.run() adds the cwd of the app to the app class before starting.
     (app.piano_x, app.piano_y, app.piano_w, app.piano_h) = piano_geometry(app.screen_w, app.screen_h)
-    app.octaves = app.piano_w // OCTAVE_W
+    (app.white_key_w, white_keys) = key_metrics(app.screen_w)
     tulip.bg_rect(app.piano_x,app.piano_y,app.piano_w,app.piano_h,255,1)
-    app.white_key_w = WHITE_KEY_W
-    for k in range(7 * app.octaves + 1):
+    for k in range(white_keys + 1):
         x = app.piano_x+(app.white_key_w*k)
         tulip.bg_line(x, app.piano_y, x, app.piano_y + app.piano_h - 1, 36)
-    app.black_key_w = BLACK_KEY_W
+    # The black key offsets were measured on 57px white keys; a keyboard with
+    # other key widths scales them (and the keys) to match.
+    scale = app.white_key_w / WHITE_KEY_W
+    app.black_key_w = int(BLACK_KEY_W * scale)
     app.black_key_h = app.piano_h * 2 // 3
     app.black_key_starts = []
-    for octave in range(app.octaves):
+    # The note each key plays, in the same order as the keys are drawn.
+    app.black_key_notes = []
+    piano_right = app.piano_x + app.piano_w
+    for octave in range((white_keys + 6) // 7):
         offsets = _BLACK_KEYS_FIRST_OCTAVE if octave == 0 else _BLACK_KEYS_LATER_OCTAVE
-        app.black_key_starts += [app.piano_x + octave * OCTAVE_W + o for o in offsets]
-    # The note each key plays, in the same order as the keys are drawn above.
-    app.white_key_notes = [s + 12 * o for o in range(app.octaves) for s in _WHITE_KEY_SEMITONES]
-    app.black_key_notes = [s + 12 * o for o in range(app.octaves) for s in _BLACK_KEY_SEMITONES]
+        for o, semitone in zip(offsets, _BLACK_KEY_SEMITONES):
+            x = app.piano_x + int((octave * OCTAVE_W + o) * scale)
+            # A keyboard that stops on a C has no black keys past it.
+            if x + app.black_key_w <= piano_right:
+                app.black_key_starts.append(x)
+                app.black_key_notes.append(semitone + 12 * octave)
+    app.white_key_notes = [12 * (k // 7) + _WHITE_KEY_SEMITONES[k % 7] for k in range(white_keys)]
     for s in app.black_key_starts:
         tulip.bg_rect(s, app.piano_y, app.black_key_w, app.black_key_h, 0, 1)
 
 
 class Settings(tulip.UIElement):
-    def __init__(self, width=310, height=300):
+    def __init__(self, width=310, height=300, compact=False):
         super().__init__()
         _use_app_font(self)
         self.group.set_size(width, height)
@@ -152,7 +185,7 @@ class Settings(tulip.UIElement):
         self.tempo.add_event_cb(self.tempo_cb, lv.EVENT.VALUE_CHANGED, self.tempo_cb_data)
 
         alabel = lv.label(self.rect)
-        alabel.set_text("Arpeggiator:")
+        alabel.set_text("Arp:" if compact else "Arpeggiator:")
         _style_text(alabel)
         alabel.align_to(self.tempo, lv.ALIGN.OUT_BOTTOM_LEFT,0,30)
         self.arpegg = lv.switch(self.rect)
@@ -178,15 +211,31 @@ class Settings(tulip.UIElement):
             switch.set_style_bg_color(tulip.pal_to_lv(COLOR_TEXT), lv.PART.KNOB)
             switch.set_style_border_width(0, lv.PART.KNOB)
 
-        self.mode = ListColumn("mode", ["Up", "Down", "U&D", "Rand"], width=130, height=160 + (height - 300), selected=0)
-        self.mode.group.set_parent(self.rect)
-        self.mode.group.set_style_bg_color(tulip.pal_to_lv(COLOR_PANEL),0)
-        self.mode.group.align_to(alabel, lv.ALIGN.OUT_BOTTOM_LEFT, 0, 20)
+        if compact:
+            # One row of dropdowns, as wide as the panel, instead of short lists
+            # that each showed two rows: the voices count lives here too, so
+            # this panel is the whole Play page.
+            # Less the panel's own padding (about 20px a side) and the gaps.
+            choice_w = (width - 25 - 40 - 3 * 8) // 4
+            self.voices = Choice(self.rect, "voices", [str(x+1) for x in range(8)], width=choice_w)
+            self.voices.group.align_to(alabel, lv.ALIGN.OUT_BOTTOM_LEFT, 0, 20)
+            self.mode = Choice(self.rect, "mode", ["Up", "Down", "U&D", "Rand"], selected=0, width=choice_w)
+            self.mode.group.align_to(self.voices.group, lv.ALIGN.OUT_RIGHT_TOP, 8, 0)
+            self.range = Choice(self.rect, "range", ["1", "2", "3"], selected=0, width=choice_w)
+            self.range.group.align_to(self.mode.group, lv.ALIGN.OUT_RIGHT_TOP, 8, 0)
+            self.octave = Choice(self.rect, "octave", OCTAVE_NAMES,
+                                 selected=OCTAVE_NAMES.index("C3"), width=choice_w)
+            self.octave.group.align_to(self.range.group, lv.ALIGN.OUT_RIGHT_TOP, 8, 0)
+        else:
+            self.mode = ListColumn("mode", ["Up", "Down", "U&D", "Rand"], width=130, height=160 + (height - 300), selected=0)
+            self.mode.group.set_parent(self.rect)
+            self.mode.group.set_style_bg_color(tulip.pal_to_lv(COLOR_PANEL),0)
+            self.mode.group.align_to(alabel, lv.ALIGN.OUT_BOTTOM_LEFT, 0, 20)
 
-        self.range = ListColumn("range", ["1", "2", "3"], width=130, height=160 + (height - 300), selected=0)
-        self.range.group.set_parent(self.rect)
-        self.range.group.set_style_bg_color(tulip.pal_to_lv(COLOR_PANEL),0)
-        self.range.group.align_to(self.mode.group, lv.ALIGN.OUT_RIGHT_TOP, 10, 0)
+            self.range = ListColumn("range", ["1", "2", "3"], width=130, height=160 + (height - 300), selected=0)
+            self.range.group.set_parent(self.rect)
+            self.range.group.set_style_bg_color(tulip.pal_to_lv(COLOR_PANEL),0)
+            self.range.group.align_to(self.mode.group, lv.ALIGN.OUT_RIGHT_TOP, 10, 0)
 
         tulip.lv_depad(self.group)
 
@@ -236,6 +285,76 @@ class Settings(tulip.UIElement):
             midi.arpeggiator.set('active', True)
         else:
             midi.arpeggiator.set('active', False)
+
+
+def _choice_changed(name, index, defer=False):
+    """What picking `index` in the mode, range, octave or voices control does,
+    whether that control is a ListColumn or a Choice."""
+    if name == 'mode':
+        midi.arpeggiator.set('direction', ['up', 'down', 'updown', 'rand'][index])
+    elif name == 'range':
+        midi.arpeggiator.set('octaves', index + 1)
+    elif name == 'octave':
+        # Let go of what is held first: a note is released by the number it
+        # was started as, and that is about to mean a different key.
+        hold_notes(app, set())
+        app.base_note = 24 + 12 * index
+    elif not defer:
+        update_map()
+
+
+# A finger-sized dropdown.
+_CHOICE_H = 44
+
+
+class Choice:
+    """A dropdown with a heading, standing in for a ListColumn on a compact
+    screen. It has the same name, selected, button_texts and select(), so
+    nothing else in the app needs to know which of the two it has."""
+
+    def __init__(self, parent, name, items, selected=None, width=100):
+        self.name = name
+        self.selected = selected
+        self.button_texts = list(items)
+        self.group = lv.obj(parent)
+        tulip.lv_depad(self.group)
+        self.group.set_style_border_width(0, lv.PART.MAIN)
+        self.group.set_style_bg_opa(lv.OPA.TRANSP, lv.PART.MAIN)
+        self.group.remove_flag(lv.obj.FLAG.SCROLLABLE)
+        self.label = lv.label(self.group)
+        self.label.set_text(name)
+        self.label.set_style_text_font(HEADING_FONT, 0)
+        _style_text(self.label)
+        self.dd = lv.dropdown(self.group)
+        self.dd.set_options("\n".join(self.button_texts))
+        self.dd.set_size(width, _CHOICE_H)
+        self.dd.set_style_text_font(LIST_FONT, 0)
+        self.dd.set_style_bg_color(tulip.pal_to_lv(COLOR_LIST), lv.PART.MAIN)
+        self.dd.set_style_border_width(0, lv.PART.MAIN)
+        _style_text(self.dd)
+        self.dd.align_to(self.label, lv.ALIGN.OUT_BOTTOM_LEFT, 0, 4)
+        if selected is not None:
+            self.dd.set_selected(selected)
+        self.group.set_size(width, 30 + _CHOICE_H)
+        self.dd.add_event_cb(self._changed, lv.EVENT.VALUE_CHANGED, None)
+        # The option list is made when it opens; give it the app's font then.
+        self.dd.add_event_cb(self._opened, lv.EVENT.READY, None)
+
+    def _opened(self, e):
+        lst = self.dd.get_list()
+        if lst is not None:
+            lst.set_style_text_font(LIST_FONT, 0)
+
+    def _changed(self, e):
+        self.select(self.dd.get_selected())
+
+    def select(self, index, defer=False):
+        self.selected = index
+        if index is None:
+            return
+        if self.dd.get_selected() != index:
+            self.dd.set_selected(index)
+        _choice_changed(self.name, index, defer)
 
 
 class ListColumn(tulip.UIElement):
@@ -320,14 +439,8 @@ class ListColumn(tulip.UIElement):
                 if self.selected != previous:
                     app.patchlist.select(None)
                     update_patches(self.button_texts[self.selected])
-            elif(self.name=='mode'):
-                mode = ['up', 'down', 'updown', 'rand'][index]
-                midi.arpeggiator.set('direction', mode)
-            elif(self.name=='range'):
-                midi.arpeggiator.set('octaves', index + 1)
             else:
-                if not defer:
-                    update_map()
+                _choice_changed(self.name, index, defer)
 
     def list_cb(self, e):
         button = e.get_target_obj()
@@ -348,7 +461,7 @@ def note_from_coord(app, x, y):
         note_idx = white_key_notes[white_key]
     if note_idx is None:
         return None
-    return note_idx + BASE_NOTE
+    return note_idx + getattr(app, 'base_note', BASE_NOTE)
 
 
 def hold_notes(app, notes):
@@ -390,10 +503,21 @@ def hold_notes(app, notes):
                 #tulip.midi_local((144+app.channels.selected, note, 127))
 
 
+def _dropdown_open():
+    """True while one of the compact Play page's dropdowns has its list out --
+    the list can hang over the keyboard, and picking from it must not play."""
+    settings = getattr(app, 'settings', None)
+    for name in ('voices', 'mode', 'range', 'octave'):
+        choice = getattr(settings, name, None)
+        if isinstance(choice, Choice) and choice.dd.is_open():
+            return True
+    return False
+
+
 def touch(up):
     global app
     notes = set()
-    if not up:
+    if not up and not _dropdown_open():
         coords = tulip.touch()
         for i in range(3):
             # An unused touch slot reads -1, which is left of the keyboard and
@@ -497,12 +621,113 @@ def sync_ui_for_channel(channel):
         app.polyphony.select(None)
 
 
+_CHANNELS = ["1","2","3","4","5","6","7","8","9","11","12","13","14","15","16"] # Skip 10, drums
+_SYNTHS = ["Juno-6", "DX7", "Misc", "Custom"]
+
+
+def _build_wide(app):
+    # The columns fill whatever is above the keyboard, and the width this panel
+    # has over 1024 is split between the two columns that can use it: the patch
+    # names, the only ones that ever run out of room, and the sequencer box.
+    (_, piano_y, _, _) = piano_geometry(*tulip.screen_size())
+    list_h = piano_y - app.offset_y - 5
+    extra_w = tulip.screen_extra_w()
+
+    app.channels = ListColumn('channel', _CHANNELS, selected=0, width=100, height=list_h)
+    app.add(app.channels, direction=lv.ALIGN.OUT_BOTTOM_LEFT)
+
+    app.synths = ListColumn('synth', _SYNTHS, height=list_h)
+    app.add(app.synths)
+
+    app.patchlist = ListColumn('patches', pool_size=128, width=175 + extra_w // 2, height=list_h)
+    app.add(app.patchlist)
+
+    app.polyphony = ListColumn('polyphony', [str(x+1) for x in range(8)], width=100, height=list_h)
+    app.add(app.polyphony)
+
+    app.settings = Settings(width=310 + extra_w // 2, height=list_h)
+    app.settings.update_from_arp(midi.arpeggiator)
+    app.settings.set_tempo(tulip.seq_bpm())
+
+    app.add(app.settings, pad_x=0)
+
+
+# Header tabs on a compact screen.
+_TAB_W = 92
+_TAB_H = 44
+
+
+def _build_compact(app):
+    """480x480: the five columns do not fit side by side above a playable
+    keyboard, so they are split over two pages in the same place -- Sound
+    (channel, synth, patch) and Play (tempo, arpeggiator, voices, octave) --
+    switched from tabs in the app's header."""
+    sw, sh = tulip.screen_size()
+    # Not app.bar.get_height(): LVGL has not laid the bar out yet and says 0.
+    bar_h = tulip.task_bar_size()[1] if app.bar is not None else 0
+    (_, piano_y, _, _) = piano_geometry(sw, sh)
+    margin = 4
+    top = 6
+    # The group starts under the header; the keyboard is in screen coordinates.
+    list_h = piano_y - bar_h - top - 6
+    app.offset_x = margin
+    app.offset_y = top
+
+    app.channels = ListColumn('channel', _CHANNELS, selected=0, width=72, height=list_h)
+    app.add(app.channels, direction=lv.ALIGN.OUT_BOTTOM_LEFT)
+    app.synths = ListColumn('synth', _SYNTHS, width=150, height=list_h)
+    app.add(app.synths)
+    app.patchlist = ListColumn('patches', pool_size=128, width=sw - 2 * margin - 72 - 150, height=list_h)
+    app.add(app.patchlist)
+
+    app.settings = Settings(width=sw - 2 * margin, height=list_h, compact=True)
+    app.polyphony = app.settings.voices
+    app.settings.update_from_arp(midi.arpeggiator)
+    app.settings.set_tempo(tulip.seq_bpm())
+    app.add(app.settings, x=margin, y=top)
+
+    app.pages = [("Sound", [app.channels, app.synths, app.patchlist]),
+                 ("Play", [app.settings])]
+    parent = app.bar if app.bar is not None else app.group
+    # After the header's title, before its quit and switch buttons.
+    x = 88
+    y = (bar_h - _TAB_H) // 2 if app.bar is not None else 0
+    app.page_tabs = []
+    for i, (name, _) in enumerate(app.pages):
+        tab = lv.button(parent)
+        tab.set_size(_TAB_W, _TAB_H)
+        tab.set_pos(x, y)
+        tab.set_style_radius(6, lv.PART.MAIN)
+        tab.set_style_shadow_width(0, lv.PART.MAIN)
+        label = lv.label(tab)
+        label.set_text(name)
+        label.set_style_text_font(LIST_FONT, 0)
+        _style_text(label)
+        label.center()
+        tab.add_event_cb(lambda e, i=i: _show_page(app, i), lv.EVENT.CLICKED, None)
+        app.page_tabs.append(tab)
+        x += _TAB_W + 6
+    _show_page(app, 0)
+
+
+def _show_page(app, index):
+    for i, (_, elements) in enumerate(app.pages):
+        for element in elements:
+            if i == index:
+                element.group.remove_flag(LV_FLAG_HIDDEN)
+            else:
+                element.group.add_flag(LV_FLAG_HIDDEN)
+        app.page_tabs[i].set_style_bg_color(
+            tulip.pal_to_lv(COLOR_ACCENT if i == index else COLOR_LIST), lv.PART.MAIN)
+
+
 def run(screen):
     global app 
     app = screen # we can use the screen obj passed in as a general "store stuff here" class, as well as inspect the UI
     # note -> the channel its note_on went to. Set up before present(), which
     # activates the screen and so calls hold_notes().
     app.held_note = {}
+    app.base_note = BASE_NOTE
     # The keyboard along the bottom is drawn on the BG plane, so where LVGL is
     # composited on top of it (the Tab5) this screen's background has to stay out
     # of the way -- UIScreen paints COLOR_BG on the BG plane instead. Set before
@@ -517,31 +742,10 @@ def run(screen):
     app.group.set_style_text_font(LIST_FONT, 0)
     _style_text(app.group)
 
-    # The columns fill whatever is above the keyboard, and the width this panel
-    # has over 1024 is split between the two columns that can use it: the patch
-    # names, the only ones that ever run out of room, and the sequencer box.
-    (_, piano_y, _, _) = piano_geometry(*tulip.screen_size())
-    list_h = piano_y - app.offset_y - 5
-    extra_w = tulip.screen_extra_w()
-
-    # Skip 10, drums
-    app.channels = ListColumn('channel',["1","2","3","4","5","6","7","8","9","11","12","13","14","15","16"], selected=0, width=100, height=list_h)
-    app.add(app.channels, direction=lv.ALIGN.OUT_BOTTOM_LEFT)
-
-    app.synths = ListColumn('synth', ["Juno-6", "DX7", "Misc", "Custom"], height=list_h)
-    app.add(app.synths)
-
-    app.patchlist = ListColumn('patches', pool_size=128, width=175 + extra_w // 2, height=list_h)
-    app.add(app.patchlist)
-
-    app.polyphony = ListColumn('polyphony', [str(x+1) for x in range(8)], width=100, height=list_h)
-    app.add(app.polyphony)
-
-    app.settings = Settings(width=310 + extra_w // 2, height=list_h)
-    app.settings.update_from_arp(midi.arpeggiator)
-    app.settings.set_tempo(tulip.seq_bpm())
-
-    app.add(app.settings, pad_x=0)
+    if _compact():
+        _build_compact(app)
+    else:
+        _build_wide(app)
 
     sync_ui_for_channel(1)
 
