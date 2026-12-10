@@ -152,17 +152,121 @@ esp_err_t tab5_camera_set_flip(int hflip, int vflip) { (void)hflip; (void)vflip;
 esp_err_t tab5_camera_set_test_pattern(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED; }
 
 // ---------------------------------------------------------------------------
-// IMU (imu_tab5.h). The CoreP4X has an LSM6DS3TR-C at 0x6A; not wired up yet.
+// IMU (imu_tab5.h): the CoreP4X carries an ST LSM6DS3TR-C at 0x6A on the
+// internal bus. The same contract as the Tab5's BMI270 -- accel in g, gyro in
+// degrees/second, up on the first read, polled on demand -- with the parts of
+// the register map that takes, rather than a driver component.
+
+#define LSM_REG_WHO_AM_I 0x0F
+#define LSM_WHO_AM_I 0x6A
+#define LSM_REG_CTRL1_XL 0x10
+#define LSM_REG_CTRL2_G 0x11
+#define LSM_REG_CTRL3_C 0x12
+#define LSM_REG_OUTX_L_G 0x22 // gyro x,y,z then accel x,y,z, 16-bit LE each
+#define LSM_CTRL3_SW_RESET 0x01
+#define LSM_CTRL3_BDU_IF_INC 0x44 // block data update, register auto-increment
+// 104 Hz, +/-4 g; 104 Hz, +/-2000 dps -- the Tab5's 100 Hz, +/-4 g, +/-2000 dps.
+#define LSM_CTRL1_104HZ_4G 0x48
+#define LSM_CTRL2_104HZ_2000DPS 0x4C
+#define LSM_G_PER_LSB (0.122f / 1000.0f)
+#define LSM_DPS_PER_LSB (70.0f / 1000.0f)
+
+static i2c_master_dev_handle_t s_imu = NULL;
+
+static esp_err_t lsm_write(uint8_t reg, uint8_t v)
+{
+    const uint8_t buf[2] = { reg, v };
+    return i2c_master_transmit(s_imu, buf, 2, 100);
+}
+
+static esp_err_t lsm_read(uint8_t reg, uint8_t *buf, size_t len)
+{
+    return i2c_master_transmit_receive(s_imu, &reg, 1, buf, len, 100);
+}
+
+static esp_err_t imu_ensure(void)
+{
+    if (s_imu != NULL) {
+        return ESP_OK;
+    }
+    i2c_master_bus_handle_t bus = corep4x_i2c_bus();
+    if (bus == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const i2c_device_config_t cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = COREP4X_ADDR_LSM6DS3,
+        .scl_speed_hz = COREP4X_I2C_HZ,
+    };
+    esp_err_t err = i2c_master_bus_add_device(bus, &cfg, &s_imu);
+    if (err != ESP_OK) {
+        s_imu = NULL;
+        return err;
+    }
+    uint8_t who = 0;
+    err = lsm_read(LSM_REG_WHO_AM_I, &who, 1);
+    if (err == ESP_OK && who != LSM_WHO_AM_I) {
+        ESP_LOGW(TAG, "IMU WHO_AM_I 0x%02x, expected 0x%02x", who, LSM_WHO_AM_I);
+        err = ESP_ERR_NOT_FOUND;
+    }
+    if (err == ESP_OK) {
+        err = lsm_write(LSM_REG_CTRL3_C, LSM_CTRL3_SW_RESET);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (err == ESP_OK) err = lsm_write(LSM_REG_CTRL3_C, LSM_CTRL3_BDU_IF_INC);
+    if (err == ESP_OK) err = lsm_write(LSM_REG_CTRL1_XL, LSM_CTRL1_104HZ_4G);
+    if (err == ESP_OK) err = lsm_write(LSM_REG_CTRL2_G, LSM_CTRL2_104HZ_2000DPS);
+    if (err != ESP_OK) {
+        i2c_master_bus_rm_device(s_imu);
+        s_imu = NULL;
+        return err;
+    }
+    // The gyro takes ~70 ms to turn on, and the outputs read 0 until the first
+    // sample lands; wait for a real accelerometer sample (gravity is ~1 g on
+    // some axis at rest) so the caller's first read already reflects it.
+    for (int i = 0; i < 25; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        uint8_t raw[6];
+        if (lsm_read(LSM_REG_OUTX_L_G + 6, raw, 6) == ESP_OK &&
+            (raw[0] | raw[1] | raw[2] | raw[3] | raw[4] | raw[5]) != 0) {
+            break;
+        }
+    }
+    ESP_LOGI(TAG, "LSM6DS3TR-C up (accel 104Hz/+-4g, gyro 104Hz/+-2000dps)");
+    return ESP_OK;
+}
 
 esp_err_t tab5_imu_read(float *ax, float *ay, float *az, float *gx, float *gy, float *gz)
 {
-    (void)ax; (void)ay; (void)az; (void)gx; (void)gy; (void)gz;
-    return ESP_ERR_NOT_SUPPORTED;
+    esp_err_t err = imu_ensure();
+    if (err != ESP_OK) {
+        return err;
+    }
+    uint8_t raw[12];
+    err = lsm_read(LSM_REG_OUTX_L_G, raw, sizeof(raw));
+    if (err != ESP_OK) {
+        return err;
+    }
+    int16_t v[6];
+    for (int i = 0; i < 6; i++) {
+        v[i] = (int16_t)(raw[2 * i] | (raw[2 * i + 1] << 8));
+    }
+    // Turned to the screen as it is shown: x to its right, y to its top, z out
+    // of it towards you, so flat on a desk reads az = +1 and held upright
+    // ay = +1. Measured on the board: flat face up the chip reads z = -1, and
+    // upright x = -1, which makes the screen's right the chip's -y.
+    if (gx) *gx = -v[1] * LSM_DPS_PER_LSB;
+    if (gy) *gy = -v[0] * LSM_DPS_PER_LSB;
+    if (gz) *gz = -v[2] * LSM_DPS_PER_LSB;
+    if (ax) *ax = -v[4] * LSM_G_PER_LSB;
+    if (ay) *ay = -v[3] * LSM_G_PER_LSB;
+    if (az) *az = -v[5] * LSM_G_PER_LSB;
+    return ESP_OK;
 }
 
 bool tab5_imu_ready(void)
 {
-    return false;
+    return s_imu != NULL;
 }
 
 // ---------------------------------------------------------------------------
