@@ -60,7 +60,7 @@ can swap them and make the runner flash or record the wrong device. Install
 [`99-amyboard.rules`](99-amyboard.rules) to pin names by USB vendor:product:
 ```
 sudo install -m 0644 99-amyboard.rules /etc/udev/rules.d/99-amyboard.rules
-sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=tty
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=tty --subsystem-match=usb
 ```
 That gives `/dev/amyboard-dongle` (the CH9102F flashing dongle) and
 `/dev/amyboard-cdc` (the board's native CDC). Audio is referenced by its stable
@@ -229,6 +229,15 @@ TULIP_WIFI_SSID=net TULIP_WIFI_PASSWORD=pw python3 tulip_hwci.py \
 `ttyUSB*`). `--no-flash` skips flashing to iterate on the checks. References are
 **bench-specific** (board + audio gain); re-capture with `--update-reference`.
 
+**CH340K wedge recovery.** On the bench the CH340K shares a USB 2.0 hub with the
+AMYboard; a bad AMYboard re-enumeration (kernel `error -71` / `invalid context
+state`) can leave the CH340K timing out (`-110`) so `/dev/tulip-repl` exists but
+won't open (EIO). Before flashing, `tulip_hwci.py` checks that the port opens, and
+retries esptool up to 3×, running `usbreset` on the CH340K and then on its hub in
+between. That needs `usbreset` (usbutils) and the `usb_device` rules in
+`99-amyboard.rules` (runner in group `dialout`); without them it logs why the
+reset was skipped and still retries.
+
 **Flashing is app-only by default** (`--flash-offset 0x10000`, the micropython
 partition, ~30 s), since the bootloader/partition-table/filesystem rarely change.
 To recover a wiped board, flash the **full** image:
@@ -269,3 +278,9 @@ tulipcc's `tools/amyboard_loadsweep/measure.py` all cooperate on the same file.
 A colliding run waits (up to 15 min) instead of flashing over the other's
 capture or bleeding audio into the shared card. `--no-bench-lock` skips it for
 local bring-up on a bench nothing else shares.
+
+In CI the lock is held by the workflow step, not the harnesses: "HW CI" runs
+`hwci.py` then `tulip_hwci.py` inside one `flock` (passing `--no-bench-lock`), so
+the bench stays locked *between* the two boards too. Per-process locks left a
+~1 s gap there, and an amy job grabbing it would flash LoadTestChord (a held
+chord) into the Tulip recording.

@@ -39,6 +39,8 @@ You can add more DACs, ADCs, displays, or sensors to expand AMYboard's capabilit
 
    The AMYboard front panel has a sized cutout for this display, with four M2-sized nut/bolt holes that will easily attach through the bolt holes on the display as well.  We strongly recommend using spacers to make sure the screen glass doesn't press against the front panel, else it can crack (and die) when you tighten the nuts.
 
+ - **20x4 / 16x2 character LCDs with a PCF8574 I2C backpack** (e.g. the Freenove "I2C IIC LCD 2004") -- Use `amyboard.lcd()`. The Freenove 2004 works plugged straight into the 3.3V front port once its contrast pot is turned up. See [Character LCDs](lcd.md) for the pin order (count from the GND wire, not by colour) and for what to do with panels that need 5V. The `lcd_status` sketch shows the patch name, filter and last note on one.
+
  - [**Generic SH1107 128x128 OLED displays (I2C)**](https://www.amazon.com/HiLetgo-SH1107-128x128-Display-Module/dp/B0CFF17DGH/) -- Many available generic displays based on the SH1107 or SSD1327 will work out of the box on AMYboard.
    
 ```python
@@ -256,6 +258,23 @@ val = m58angle.get(0)
 import amy
 for ch in range(8):
     amy.send(osc=ch, amp=m58angle.get(ch))
+```
+
+ - [**Adafruit NeoSlider I2C QT Slide Potentiometer with 4 NeoPixels**](https://www.adafruit.com/product/5295) -- A 75mm slide potentiometer with four NeoPixels under it, running seesaw firmware. It runs at 3.3V, so it plugs straight into the front port with a Grove-to-STEMMA-QT cable. Use `amyboard.slider()`, which finds it at its default address 0x30 (or anywhere up to 0x3B) by its seesaw product ID. A board jumpered to 0x3C-0x3F, or a second slider, needs `addr=`. NeoSliders are never mistaken for rotary encoders by `amyboard.encoder()`.
+
+```python
+import amyboard, amy
+
+s = amyboard.slider()        # s.available is False if none was found
+s.value()                    # 0.0 .. 1.0   (amyboard.slider(invert=True) flips it)
+s.cc()                       # 0 .. 127
+s.fill(0, 0, 40)             # all four NeoPixels, applied now
+s.pixel(0, 255, 0, 0); s.show()
+
+# In a sketch: the slider sweeps channel 1's filter cutoff, 100 Hz .. 6.4 kHz
+def loop(tick):
+    if tick % (amyboard.TICKS_PER_STEP * 4) == 0:   # every 8th note
+        amy.send(synth=1, osc=0, filter_freq=100 * 64 ** s.value())
 ```
 
  - ![M5Stack I2C Joystick](img/accessory_m5_joystick.jpg)  
