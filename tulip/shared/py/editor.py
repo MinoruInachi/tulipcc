@@ -5,6 +5,13 @@
 
 import tulip
 editor = None
+# Buttons in a compact screen's header (the CoreP4X's 480x480 is touch only):
+# the soft keyboard, the two cursor keys it does not have, and save -- the
+# editor's commands are control keys, and the soft keyboard has no Ctrl.
+_HEADER_BUTTON_W = 52
+_HEADER_BUTTON_H = 44
+_HEADER_BUTTON_GAP = 4
+_HEADER_X = 88
 # True while edit() is still constructing the Editor. See activate_editor_cb.
 _starting = False
 
@@ -20,9 +27,18 @@ def draw(screen):
     the AttributeError came out of a deferred call, which at the time printed
     and swallowed it, so the buttons quietly never got redrawn.
     """
-    for button in (screen.alttab_button, screen.quit_button):
+    for button in (screen.alttab_button, screen.quit_button) + tuple(screen.header_buttons):
         if button is not None:
             button.invalidate()
+
+
+def _close_keyboard():
+    try:
+        import ui
+        if ui.lv_soft_kb is not None:
+            tulip.keyboard()
+    except (ImportError, AttributeError):
+        pass
 
 class Editor(tulip.UIScreen):
     def __init__(self, filename):
@@ -32,10 +48,48 @@ class Editor(tulip.UIScreen):
         self.quit_callback = self.quit_editor_cb
         self.deactivate_callback = self.deactivate_editor_cb
         self.activate_callback = self.activate_editor_cb
+        self.tfb_resize_callback = self.tfb_resized_cb
         self.first_run = True
+        self.header_buttons = []
+        if self.bar is not None:
+            self._add_header_buttons()
         self.present()
 
+    def _add_header_buttons(self):
+        import lvgl as lv
+        bar_h = tulip.task_bar_size()[1]
+        x = _HEADER_X
+        # (symbol, key sent): ctrl-X saves, or asks for a name first.
+        for symbol, key in ((lv.SYMBOL.KEYBOARD, None), (lv.SYMBOL.UP, 259),
+                            (lv.SYMBOL.DOWN, 258), (lv.SYMBOL.SAVE, 24)):
+            button = lv.button(self.bar)
+            button.set_size(_HEADER_BUTTON_W, _HEADER_BUTTON_H)
+            button.set_pos(x, (bar_h - _HEADER_BUTTON_H) // 2)
+            button.set_style_radius(6, lv.PART.MAIN)
+            button.set_style_shadow_width(0, lv.PART.MAIN)
+            label = lv.label(button)
+            label.set_text(symbol)
+            label.set_style_text_font(lv.font_montserrat_24, 0)
+            label.center()
+            if key is None:
+                button.add_event_cb(lambda e: tulip.keyboard(), lv.EVENT.CLICKED, None)
+            else:
+                button.add_event_cb(lambda e, key=key: tulip.key_send(key), lv.EVENT.CLICKED, None)
+            self.header_buttons.append(button)
+            x += _HEADER_BUTTON_W + _HEADER_BUTTON_GAP
+
+    def tfb_resized_cb(self, screen):
+        # The soft keyboard came up or went away: the console has a different
+        # number of rows, so the status line moves and the cursor may now be
+        # under the keyboard. activate_editor() repaints and scrolls to it.
+        if not self.first_run and self.active:
+            tulip.activate_editor()
+
     def deactivate_editor_cb(self, screen):
+        # The keyboard is a child of this screen: put it away while the
+        # console is still the editor's, or the REPL would come back with its
+        # rows cut short under a keyboard that is no longer on show.
+        _close_keyboard()
         tulip.keyboard_callback()
         tulip.tfb_restore()
  

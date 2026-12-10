@@ -624,6 +624,12 @@ def lv_soft_kb_cb(e):
 
     if(code==lv.SYMBOL.NEW_LINE): 
         tulip.key_send(13)
+    elif(text==lv.SYMBOL.LEFT):
+        # The cursor keys, as a hardware keyboard's: the REPL's line editing
+        # and the editor both take them.
+        tulip.key_send(260)
+    elif(text==lv.SYMBOL.RIGHT):
+        tulip.key_send(261)
     elif(code==lv.SYMBOL.BACKSPACE): 
         if(lv_last_mode == kb.get_mode()): # there's a bug where the mode swticher sends BS
             tulip.key_send(8)
@@ -687,15 +693,22 @@ def keyboard(textarea=None):
         lv_soft_kb_group = None
     _sync_tfb_bottom()
 
-# While the soft keyboard is up over the REPL, typing into the console, the
-# console ends above it (tulip.tfb_bottom). The TFB is drawn over LVGL, so
-# otherwise the text runs across the keys and the line being typed is under
-# them. Only for the REPL screen: an app's keyboard types into its own fields.
+# While the soft keyboard is up over the console, typing into it, the console
+# ends above it (tulip.tfb_bottom). The TFB is drawn over LVGL, so otherwise the
+# text runs across the keys and the line being typed is under them. For the REPL
+# and for the apps that draw on the TFB (the editor): any other app's keyboard
+# types into its own fields. Such an app is told when its rows changed, through
+# its tfb_resize_callback, so it can lay itself out again.
+_tfb_bottom_px = 0
+
 def _sync_tfb_bottom():
+    global _tfb_bottom_px
     if not hasattr(tulip, 'tfb_bottom'):
         return
     px = 0
-    if lv_soft_kb is not None and current_app_string == 'repl':
+    screen = running_apps.get(current_app_string)
+    if lv_soft_kb is not None and screen is not None and (
+            current_app_string == 'repl' or screen.keep_tfb):
         try:
             if lv_soft_kb.get_textarea() is None:
                 lv_soft_kb.update_layout()
@@ -703,6 +716,11 @@ def _sync_tfb_bottom():
         except Exception:
             px = 0
     tulip.tfb_bottom(px)
+    if px != _tfb_bottom_px:
+        _tfb_bottom_px = px
+        cb = getattr(screen, 'tfb_resize_callback', None)
+        if cb is not None:
+            cb(screen)
 
 def _close_keyboard():
     global lv_soft_kb, lv_soft_kb_group
@@ -715,7 +733,10 @@ def _close_keyboard():
     lv_soft_kb.delete()
     lv_soft_kb = None
     _sync_tfb_bottom()
-    _repaint_repl_background()
+    # Only where it went from: an app's keyboard closing must not paint the
+    # REPL's wallpaper under that app.
+    if current_app_string == 'repl':
+        _repaint_repl_background()
 
 # Paint over whatever was just removed from the REPL screen.
 # The REPL screen's group is transparent whenever a repl_background() wallpaper
