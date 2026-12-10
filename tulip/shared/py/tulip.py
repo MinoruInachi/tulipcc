@@ -608,13 +608,42 @@ def ip():
         import network
     except ImportError:
         return "127.0.0.1" # we are on local and it's ok
-    if (not hasattr(network, 'WLAN')) or (not hasattr(network, 'STA_IF')):
-        return None
-    sta_if = network.WLAN(network.STA_IF)
-    if(sta_if.isconnected()):
-        return sta_if.ifconfig()[0]
-    else:
-        return None
+    if hasattr(network, 'WLAN') and hasattr(network, 'STA_IF'):
+        sta_if = network.WLAN(network.STA_IF)
+        if(sta_if.isconnected()):
+            return sta_if.ifconfig()[0]
+    # Wired, on a board that has it (see ethernet()): set_time(), url_get() and
+    # the rest only ask whether there is an address, not which link it is on.
+    if _eth is not None and _eth.isconnected():
+        return _eth.ifconfig()[0]
+    return None
+
+# --- Wired Ethernet (CoreP4X only) ---------------------------------------------
+# The CoreP4X has an IP101G PHY on the P4's RMII MAC. Its data pins are not
+# ESP-IDF's defaults for the P4, so network.LAN() needs every one of them named;
+# these are M5's (m5_corep4_pinmap.h), with the PHY at MDIO address 1 and its
+# 50 MHz reference clock coming in on GPIO 32. network.LAN() is a singleton, so
+# calling this again just waits on the same interface.
+_eth = None
+
+def ethernet(wait_timeout=10):
+    # Bring up the CoreP4X's Ethernet port and wait for DHCP. Returns the IP
+    # address, or None if no link or address arrived within wait_timeout seconds.
+    global _eth
+    if board() != "COREP4X":
+        raise OSError("ethernet is CoreP4X only")
+    import network, time
+    from machine import Pin
+    if _eth is None:
+        _eth = network.LAN(mdc=Pin(31), mdio=Pin(36), reset=Pin(52),
+                           phy_type=network.PHY_IP101, phy_addr=1, clk_in=Pin(32),
+                           crs_dv=Pin(28), rxd0=Pin(29), rxd1=Pin(30),
+                           tx_en=Pin(33), txd0=Pin(41), txd1=Pin(35))
+    _eth.active(True)
+    deadline = time.ticks_add(time.ticks_ms(), int(wait_timeout * 1000))
+    while (not _eth.isconnected()) and time.ticks_diff(deadline, time.ticks_ms()) > 0:
+        time.sleep_ms(50)
+    return _eth.ifconfig()[0] if _eth.isconnected() else None
 
 def set_time():
     import ntptime

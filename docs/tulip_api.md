@@ -541,7 +541,12 @@ tulip.wifi("ssid", "password", country="JP")
 tulip.wifi_country()      # -> "JP"
 tulip.wifi_country("JP")
 
-# Get IP address or check if connected
+# Use the Ethernet port instead (CoreP4X only). Waits for DHCP and returns the
+# IP address, or None if no cable / no address within wait_timeout seconds.
+tulip.ethernet()
+tulip.ethernet(wait_timeout=20)
+
+# Get IP address or check if connected (Wi-Fi first, then Ethernet)
 ip_address = tulip.ip() # returns None if not connected
 
 # Save the contents of a URL to disk (needs wifi)

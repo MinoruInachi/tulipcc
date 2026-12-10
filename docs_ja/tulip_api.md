@@ -524,7 +524,13 @@ tulip.wifi("ssid", "password", country="JP")
 tulip.wifi_country()      # -> "JP"
 tulip.wifi_country("JP")
 
-# IP アドレスを取得、または接続状態を確認します
+# Wi-Fi の代わりに有線の Ethernet ポートを使います（CoreP4X のみ）。DHCP を待って
+# IP アドレスを返し、ケーブルがない・wait_timeout 秒以内にアドレスが取れないときは
+# None を返します
+tulip.ethernet()
+tulip.ethernet(wait_timeout=20)
+
+# IP アドレスを取得、または接続状態を確認します（Wi-Fi を先に、次に Ethernet を見ます）
 ip_address = tulip.ip() # 未接続なら None を返します
 
 # URL の内容をディスクに保存します（wifi が必要）
