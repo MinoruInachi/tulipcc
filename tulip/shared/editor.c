@@ -744,6 +744,9 @@ void editor_page_down() {
 }
 
 void save_tfb() {
+	// Already holding the REPL's screen: a second save would overwrite it
+	// with the editor's and leak the first set of buffers.
+	if(saved_tfb != NULL) return;
 	// A codepoint per cell, not a byte: saving it into a uint8_t buffer would
 	// truncate every Japanese character on screen to its low byte.
 	saved_tfb = (uint16_t*)editor_malloc(TFB_ROWS*TFB_COLS*sizeof(uint16_t));
@@ -774,6 +777,10 @@ void save_tfb() {
 }
 
 void restore_tfb() {
+	// Nothing saved -- restored already. Quitting an editor that was switched
+	// away from deactivates it a second time, and freeing the buffers again
+	// aborted in the heap.
+	if(saved_tfb == NULL) return;
 	editor_on_screen = 0;
 	for(uint16_t y=0;y<TFB_ROWS*TFB_COLS;y++) {
 		TFB[y] = saved_tfb[y];
@@ -786,6 +793,10 @@ void restore_tfb() {
 	editor_free(saved_tfbf);
 	editor_free(saved_tfbfg);
 	editor_free(saved_tfbbg);
+	saved_tfb = NULL;
+	saved_tfbf = NULL;
+	saved_tfbfg = NULL;
+	saved_tfbbg = NULL;
 	tfb_y_row = saved_tfb_y;
 	tfb_x_col = saved_tfb_x;
     for(uint16_t y=0;y<V_RES+OFFSCREEN_Y_PX;y++) {
