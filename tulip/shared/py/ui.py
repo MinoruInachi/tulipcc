@@ -533,6 +533,7 @@ class UIScreen():
             # The TFB starts under the header of a TFB app, and at the top
             # everywhere else -- the REPL above all.
             tulip.tfb_top(_task_bar_button_px if (self.keep_tfb and self.bar is not None) else 0)
+        _sync_tfb_bottom()
 
         if(self.name == 'repl'):
             tulip.tfb_start()
@@ -672,6 +673,9 @@ def keyboard(textarea=None):
         _close_keyboard()
         return
     lv_soft_kb = lv.keyboard(current_lv_group())
+    if compact_screen():
+        # The default face is small for keys under a fingertip on a 4" panel.
+        lv_soft_kb.set_style_text_font(lv.font_montserrat_24, 0)
     lv_soft_kb.add_event_cb(lv_soft_kb_cb, lv.EVENT.VALUE_CHANGED, None)
     lv_last_mode = lv_soft_kb.get_mode()
     try:
@@ -681,6 +685,24 @@ def keyboard(textarea=None):
         lv_soft_kb_group.set_focus_cb(_kb_follow_focus)
     except Exception:
         lv_soft_kb_group = None
+    _sync_tfb_bottom()
+
+# While the soft keyboard is up over the REPL, typing into the console, the
+# console ends above it (tulip.tfb_bottom). The TFB is drawn over LVGL, so
+# otherwise the text runs across the keys and the line being typed is under
+# them. Only for the REPL screen: an app's keyboard types into its own fields.
+def _sync_tfb_bottom():
+    if not hasattr(tulip, 'tfb_bottom'):
+        return
+    px = 0
+    if lv_soft_kb is not None and current_app_string == 'repl':
+        try:
+            if lv_soft_kb.get_textarea() is None:
+                lv_soft_kb.update_layout()
+                px = lv_soft_kb.get_height()
+        except Exception:
+            px = 0
+    tulip.tfb_bottom(px)
 
 def _close_keyboard():
     global lv_soft_kb, lv_soft_kb_group
@@ -692,6 +714,7 @@ def _close_keyboard():
         lv_soft_kb_group = None
     lv_soft_kb.delete()
     lv_soft_kb = None
+    _sync_tfb_bottom()
     _repaint_repl_background()
 
 # Paint over whatever was just removed from the REPL screen.

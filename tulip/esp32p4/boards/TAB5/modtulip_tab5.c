@@ -1607,6 +1607,19 @@ static mp_obj_t tulip_tfb_top(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tulip_tfb_top_obj, 0, 1, tulip_tfb_top);
 
+// tfb_bottom() / tfb_bottom(px) -- the same at the bottom of the screen. ui.py
+// sets it to the soft keyboard's height while that is up over the REPL, so the
+// console ends above the keys. See display_tfb_set_bottom().
+static mp_obj_t tulip_tfb_bottom(size_t n_args, const mp_obj_t *args) {
+    if (n_args == 0) {
+        return mp_obj_new_int(display_tfb_bottom());
+    }
+    mp_int_t px = mp_obj_get_int(args[0]);
+    display_tfb_set_bottom(px < 0 ? 0 : (uint16_t)px);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(tulip_tfb_bottom_obj, 0, 1, tulip_tfb_bottom);
+
 // tulip.term_start() / tulip.term_stop() -- drive the console as a terminal
 // rather than as a printer, which is what the ssh app puts a remote shell into.
 // tulip.term_flags() is what the terminal has been told about how to encode
@@ -3158,6 +3171,7 @@ static const mp_rom_map_elem_t tulip_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_term_reply), MP_ROM_PTR(&tulip_term_reply_obj) },
     { MP_ROM_QSTR(MP_QSTR_tfb_stop), MP_ROM_PTR(&tulip_tfb_stop_obj) },
     { MP_ROM_QSTR(MP_QSTR_tfb_top), MP_ROM_PTR(&tulip_tfb_top_obj) },
+    { MP_ROM_QSTR(MP_QSTR_tfb_bottom), MP_ROM_PTR(&tulip_tfb_bottom_obj) },
     { MP_ROM_QSTR(MP_QSTR_tfb_update), MP_ROM_PTR(&tulip_tfb_update_obj) },
     { MP_ROM_QSTR(MP_QSTR_tfb_reset), MP_ROM_PTR(&tulip_tfb_reset_obj) },
     { MP_ROM_QSTR(MP_QSTR_set_screen_as_repl), MP_ROM_PTR(&tulip_set_screen_as_repl_obj) },

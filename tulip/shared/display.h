@@ -89,6 +89,8 @@ uint8_t display_tfb_visible_cols(void);
 uint8_t display_tfb_visible_rows(void);
 uint16_t display_tfb_top(void);
 void display_tfb_set_top(uint16_t px);
+uint16_t display_tfb_bottom(void);
+void display_tfb_set_bottom(uint16_t px);
 void display_set_clock(uint8_t mhz) ;
 uint8_t lvgl_focused();
 

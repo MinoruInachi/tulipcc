@@ -227,9 +227,13 @@ uint8_t display_tfb_visible_cols(void) {
 // TFB row 0 is drawn at this pixel row, and there are that many fewer rows.
 // 0 -- the whole screen -- everywhere else.
 static volatile uint16_t tfb_top_px = 0;
+// The same at the bottom: pixel rows the TFB leaves to LVGL there. The soft
+// keyboard over the REPL takes them on a touch screen, which would otherwise
+// have the console text drawn over its keys and the cursor line under them.
+static volatile uint16_t tfb_bottom_px = 0;
 
 uint8_t display_tfb_visible_rows(void) {
-    uint8_t rows = (V_RES - tfb_top_px) / tfb_font_height_current();
+    uint8_t rows = (V_RES - tfb_top_px - tfb_bottom_px) / tfb_font_height_current();
     return MIN(rows, TFB_ROWS);
 }
 
@@ -241,6 +245,22 @@ void display_tfb_set_top(uint16_t px) {
     if(px > V_RES / 2) px = V_RES / 2;
     if(px == tfb_top_px) return;
     tfb_top_px = px;
+    display_tfb_update(-1);
+    display_mark_dirty();
+}
+
+uint16_t display_tfb_bottom(void) {
+    return tfb_bottom_px;
+}
+
+static void tfb_fit_cursor(uint8_t old_rows);
+
+void display_tfb_set_bottom(uint16_t px) {
+    if(px > V_RES / 2) px = V_RES / 2;
+    if(px == tfb_bottom_px) return;
+    uint8_t old_rows = display_tfb_visible_rows();
+    tfb_bottom_px = px;
+    tfb_fit_cursor(old_rows);
     display_tfb_update(-1);
     display_mark_dirty();
 }
@@ -530,6 +550,7 @@ bool IRAM_ATTR display_bounce_empty(void *bounce_buf, int pos_px, int len_bytes,
     const uint16_t tfb_top = tfb_ring_top;
     const uint16_t tfb_h = tfb_ring_h;
     const uint16_t tfb_off = tfb_top_px;
+    const uint16_t tfb_end = V_RES - tfb_bottom_px;
     // Copy the bg then the TFB over 
     for(uint8_t rows_relative_px=0;rows_relative_px<bounce_total_rows_px;rows_relative_px++) {
         tulip_px_t * b_ptr = b+(H_RES*rows_relative_px);
@@ -555,7 +576,7 @@ bool IRAM_ATTR display_bounce_empty(void *bounce_buf, int pos_px, int len_bytes,
             tab5_pie_blend(b_ptr + lv_x0, lv_line + lv_x0, lv_len, ALPHA);
         }
 #endif
-        if(tfb_active && bg_tfb != NULL && TFB_pxlen != NULL && y >= tfb_off) {
+        if(tfb_active && bg_tfb != NULL && TFB_pxlen != NULL && y >= tfb_off && y < tfb_end) {
             uint16_t tfb_y = tfb_ring_row_in(y - tfb_off, tfb_top, tfb_h);
             tulip_px_t *tfb_line = bg_tfb + (tfb_y * H_RES);
             uint16_t tfb_pxlen = TFB_pxlen[tfb_y];
@@ -1419,6 +1440,36 @@ uint8_t supress_lf = 0;
 static uint8_t term_alt = 0;            // the alternate screen is up
 static uint8_t term_top = 0;            // scroll region, inclusive rows
 static uint8_t term_bot = 0;
+
+// After the console lost rows at the bottom: if the cursor is now below the last
+// one, scroll the text up until it is on it, so the line being typed stays in
+// view -- the way a terminal does when its window is made shorter. Rows that
+// come back later come back blank.
+static void tfb_fit_cursor(uint8_t old_rows) {
+    uint8_t rows = display_tfb_visible_rows();
+    if(rows == 0 || TFB == NULL) return;
+    if(old_rows > TFB_ROWS) old_rows = TFB_ROWS;
+    if(tfb_y_row >= rows) {
+        display_tfb_uncursor(tfb_x_col, tfb_y_row);
+        uint8_t shift = tfb_y_row - rows + 1;
+        for(uint8_t i=0; i + shift < old_rows; i++) {
+            memcpy(&TFB[i*TFB_COLS], &TFB[(i+shift)*TFB_COLS], TFB_COLS*sizeof(uint16_t));
+            memcpy(&TFBf[i*TFB_COLS], &TFBf[(i+shift)*TFB_COLS], TFB_COLS);
+            memcpy(&TFBfg[i*TFB_COLS], &TFBfg[(i+shift)*TFB_COLS], TFB_COLS*sizeof(tulip_px_t));
+            memcpy(&TFBbg[i*TFB_COLS], &TFBbg[(i+shift)*TFB_COLS], TFB_COLS*sizeof(tulip_px_t));
+        }
+        for(uint8_t r = (old_rows > shift) ? old_rows - shift : 0; r < old_rows; r++) {
+            for(uint8_t i=0; i<TFB_COLS; i++) {
+                TFB[r*TFB_COLS+i] = term_mode ? 32 : 0;
+                TFBf[r*TFB_COLS+i] = 0;
+                TFBfg[r*TFB_COLS+i] = tfb_fg_pal_color;
+                TFBbg[r*TFB_COLS+i] = tfb_bg_pal_color;
+            }
+        }
+        tfb_y_row -= shift;
+    }
+    if(term_mode && (term_bot > rows-1 || term_bot == old_rows-1)) term_bot = rows-1;
+}
 static uint8_t term_autowrap = 1;       // DECAWM
 static uint8_t term_wrap_next = 0;      // sitting on the last column, wrap pending
 static uint8_t term_origin = 0;         // DECOM: addressing is relative to term_top
