@@ -25,10 +25,11 @@ DISTROS = {
 
 # What the CoreP4X's /sys leaves out: the examples that need the Tab5's
 # 1280x720 screen or its camera, which do not work on a 480x480 panel with no
-# camera. A folder leaves out everything in it.
+# camera; and the starfall and startrek games, not wanted on this board. A
+# folder leaves out everything in it.
 COREP4X_LEFT_OUT = ['ex/kanplay', 'ex/loopstudio', 'ex/scope.py', 'ex/pieces',
                     'ex/camera.py', 'ex/solitaire.py', 'ex/spriteedit.py',
-                    'ex/rgb565.py']
+                    'ex/rgb565.py', 'ex/starfall.py', 'ex/startrek.py']
 
 if(len(sys.argv)<2 or sys.argv[1] not in DISTROS):
     print(USAGE)
