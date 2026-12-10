@@ -4,6 +4,7 @@
 // boards/TAB5) on this board's parts, so modtulip_tab5.c, tab5_startup.c and
 // usb_host_tab5.c link unchanged.
 
+#include <math.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -126,12 +127,18 @@ bool tab5_power_get_charge(bool *on)
     return corep4x_get_charge(on);
 }
 
-// No INA226 here. The M5PM1 can measure the battery; not wired up yet.
+// No INA226 here: the M5PM1 measures the cell's voltage but not its current,
+// so amps comes back NaN and battery_status() reports current as None.
 esp_err_t tab5_power_read_battery(float *volts, float *amps)
 {
-    (void)volts;
-    (void)amps;
-    return ESP_ERR_NOT_SUPPORTED;
+    float vbat = 0.0f;
+    esp_err_t err = corep4x_read_power(&vbat, NULL);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (volts) *volts = vbat;
+    if (amps) *amps = NAN;
+    return ESP_OK;
 }
 
 // ---------------------------------------------------------------------------

@@ -1866,7 +1866,7 @@ If the IMU can't be reached (e.g. a board without it populated) `imu()` raises
 `RuntimeError`.
 
 
-## Battery and charging (Tab5 only)
+## Battery and charging (Tab5 and CoreP4X)
 
 The Tab5 charges its NP-F550 pack from USB-C through an IP2326 charger, which
 has its own enable line on an IO expander. That line is off out of reset, so
@@ -1887,6 +1887,17 @@ is charging: around +0.2 A on a nearly full pack, about -0.2 A on battery alone
 at idle, and 0 with charging turned off. After plugging in or turning charging
 back on, the charger takes 2-3 seconds to start. It is a 2S pack, so the voltage
 runs about 6-8.4 V, not the 3-4.2 V of a single cell.
+
+The CoreP4X has a single cell, managed by its M5PM1 power chip, which Tulip
+also starts charging at boot. Its `voltage` is the M5PM1's reading of that cell
+(about 3-4.2 V). It measures no current, so `current` is always `None`; instead
+there is `charging`, the charger's own status line, and `vin`, the USB-C input
+voltage:
+
+```python
+tulip.battery_status()
+# {'voltage': 4.13, 'current': None, 'charging': True, 'vin': 4.54, 'charge': True}
+```
 
 ## Gamma9001 drum banks (Tab5 only)
 

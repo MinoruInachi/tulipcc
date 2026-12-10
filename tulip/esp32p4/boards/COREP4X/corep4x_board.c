@@ -287,6 +287,10 @@ bool corep4x_charging(bool *charging)
 // are set here at boot.
 
 #define PM1_REG_PWR_CFG 0x06   // [0] CHG_EN [1] DCDC_EN [2] LDO_EN [3] BOOST_EN [4] LED
+// Voltages in mV, low byte then high. M5's header calls the high byte 4 bits,
+// but the cell reads 0x1008 here -- 4.10 V -- so all 16 are used.
+#define PM1_REG_VBAT_L 0x22
+#define PM1_REG_VIN_L 0x24     // the USB-C input
 #define PM1_REG_I2C_CFG 0x09   // [3:0] sleep timeout, 0 = never
 #define PM1_REG_WDT_CNT 0x0A   // 0 = watchdog off
 #define PM1_PWR_CFG_CHG_EN 0x01
@@ -340,6 +344,41 @@ esp_err_t corep4x_set_charge(bool on)
         return ESP_ERR_INVALID_STATE;
     }
     return pm1_update(PM1_REG_PWR_CFG, PM1_PWR_CFG_CHG_EN, on ? PM1_PWR_CFG_CHG_EN : 0);
+}
+
+// A 16-bit reading, one register at a time: a single multi-byte read came back
+// with other values entirely, so the PM1 does not auto-increment. The high byte
+// is read again to catch a low byte that rolled over in between.
+static esp_err_t pm1_read_mv(uint8_t reg_l, uint16_t *mv)
+{
+    uint8_t lo = 0, hi = 0, hi2 = 0;
+    for (int i = 0; i < 3; i++) {
+        ESP_RETURN_ON_ERROR(pm1_read(reg_l + 1, &hi), TAG, "pm1 mv");
+        ESP_RETURN_ON_ERROR(pm1_read(reg_l, &lo), TAG, "pm1 mv");
+        ESP_RETURN_ON_ERROR(pm1_read(reg_l + 1, &hi2), TAG, "pm1 mv");
+        if (hi == hi2) {
+            break;
+        }
+    }
+    *mv = (uint16_t)(lo | (hi2 << 8));
+    return ESP_OK;
+}
+
+esp_err_t corep4x_read_power(float *vbat, float *vin)
+{
+    if (s_pm1 == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    uint16_t mv = 0;
+    if (vbat) {
+        ESP_RETURN_ON_ERROR(pm1_read_mv(PM1_REG_VBAT_L, &mv), TAG, "vbat");
+        *vbat = mv / 1000.0f;
+    }
+    if (vin) {
+        ESP_RETURN_ON_ERROR(pm1_read_mv(PM1_REG_VIN_L, &mv), TAG, "vin");
+        *vin = mv / 1000.0f;
+    }
+    return ESP_OK;
 }
 
 bool corep4x_get_charge(bool *on)

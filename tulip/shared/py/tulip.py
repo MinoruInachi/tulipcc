@@ -475,6 +475,7 @@ def upgrade(pr=None, repo=None, tag=None):
 def battery(n=5):
     if is_p4():
         # Tab5: the INA226 across the 2S pack, not an ADC divider: ~6-8.4V, not ~3-4.2V.
+        # CoreP4X: the M5PM1's reading of its single cell, ~3-4.2V.
         return battery_status()['voltage'] or 0
     if(board()=='TULIP4_R11'):
         pin = 3

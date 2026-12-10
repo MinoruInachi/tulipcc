@@ -4,6 +4,10 @@
 #include "mphalport.h"
 #include "genhdr/mpversion.h"
 #include <string.h>
+#include <math.h>
+#ifdef COREP4X
+#include "corep4x_board.h"
+#endif
 
 #include "esp_timer.h"
 #include "esp_system.h"
@@ -2170,7 +2174,15 @@ static mp_obj_t tulip_battery_status(void) {
     float volts = 0.0f, amps = 0.0f;
     bool have = tab5_power_read_battery(&volts, &amps) == ESP_OK;
     TAB5_STATUS("voltage", have ? mp_obj_new_float(volts) : mp_const_none);
-    TAB5_STATUS("current", have ? mp_obj_new_float(amps) : mp_const_none);
+    TAB5_STATUS("current", (have && !isnan(amps)) ? mp_obj_new_float(amps) : mp_const_none);
+    #ifdef COREP4X
+    // The CoreP4X has no current sense, but its charger says whether it is
+    // charging, and the M5PM1 measures the USB-C input voltage.
+    bool charging = false;
+    TAB5_STATUS("charging", corep4x_charging(&charging) ? mp_obj_new_bool(charging) : mp_const_none);
+    float vin = 0.0f;
+    TAB5_STATUS("vin", corep4x_read_power(NULL, &vin) == ESP_OK ? mp_obj_new_float(vin) : mp_const_none);
+    #endif
     #undef TAB5_STATUS
     return dict;
 }

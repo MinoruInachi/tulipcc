@@ -89,6 +89,8 @@ bool corep4x_get_usb_a_power(void);
 esp_err_t corep4x_set_grove_power(bool on);
 esp_err_t corep4x_set_charge(bool on);
 bool corep4x_get_charge(bool *on);
+// Battery and USB-C input voltages (V) from the M5PM1. Either may be NULL.
+esp_err_t corep4x_read_power(float *vbat, float *vin);
 // True while the charger says it is charging (CHG_STAT low).
 bool corep4x_charging(bool *charging);
 
