@@ -1287,6 +1287,15 @@ uint8_t display_get_bg_pixel_pal(uint16_t x, uint16_t y) {
 }
 
 
+// The colours of the cell the console cursor was put on, from before it was:
+// the cursor paints the cell in the console's colours (or the IME's orange),
+// and taking it off has to give the cell its own back. A lone \r leaves the
+// cursor on the first character of a line already printed, and that character
+// used to come back in the console's colour instead of the one it was printed
+// in.
+static tulip_px_t tfb_cursor_fg_under = 0, tfb_cursor_bg_under = 0;
+static uint16_t tfb_cursor_under_x = 0xffff, tfb_cursor_under_y = 0xffff;
+
 void display_tfb_cursor(uint16_t x, uint16_t y) {
     if(x >= TFB_COLS || y >= TFB_ROWS) return;
     // The right half of a fullwidth character paints nothing of its own, so
@@ -1296,6 +1305,15 @@ void display_tfb_cursor(uint16_t x, uint16_t y) {
     display_mark_dirty_rows(tfb_top_px + y * tfb_font_height_current(), tfb_top_px + (y + 1) * tfb_font_height_current());
     // Put a space char in the TFB if there's nothing here; makes the system draw it
     if(TFB[y*TFB_COLS+x] == 0) TFB[y*TFB_COLS+x] = 32;
+    // Not when the cursor is already on this cell (a repaint for the IME): the
+    // colour there now is the cursor's own.
+    if((TFBf[y*TFB_COLS + x] & (FORMAT_FLASH | FORMAT_INVERSE)) != (FORMAT_FLASH | FORMAT_INVERSE)
+            || x != tfb_cursor_under_x || y != tfb_cursor_under_y) {
+        tfb_cursor_fg_under = TFBfg[y*TFB_COLS + x];
+        tfb_cursor_bg_under = TFBbg[y*TFB_COLS + x];
+        tfb_cursor_under_x = x;
+        tfb_cursor_under_y = y;
+    }
     uint8_t f = TFBf[y*TFB_COLS + x];
     f = f | FORMAT_FLASH;
     f = f | FORMAT_INVERSE;
@@ -1324,15 +1342,27 @@ void display_tfb_refresh_cursor(void) {
 
 void display_tfb_uncursor(uint16_t x, uint16_t y) {
     if(x > 0 && x < TFB_COLS && y < TFB_ROWS && TFB[y*TFB_COLS+x] == TFB_WIDE_CONT) x--;
-    if(x < TFB_COLS && y < TFB_ROWS) {
-        uint8_t f = TFBf[y*TFB_COLS + x];
-        if(f & FORMAT_FLASH) f = f - FORMAT_FLASH;
-        if(f & FORMAT_INVERSE) f = f - FORMAT_INVERSE;
-        TFBf[y*TFB_COLS + x] = f;
+    // Only a cell the cursor is actually drawn on: display_tfb_cursor() sets
+    // both of these bits. A line ending in \r\n gets here twice -- the \r
+    // uncursors where the line ended and puts the column at 0, then the \n's
+    // display_tfb_new_row() uncursors again, now at column 0 of the line just
+    // written -- and doing it to a cell the cursor was never on reset that
+    // line's first character to the console's colour, so a line printed in
+    // colour started with one white character.
+    const uint8_t cursor_bits = FORMAT_FLASH | FORMAT_INVERSE;
+    if(x < TFB_COLS && y < TFB_ROWS && (TFBf[y*TFB_COLS + x] & cursor_bits) == cursor_bits) {
+        TFBf[y*TFB_COLS + x] &= (uint8_t)~cursor_bits;
         // The cursor overwrote this cell's colour on the way in, so put the
-        // console's back: without it the character the IME cursor was last on
-        // stays orange after the cursor has moved off it.
-        TFBfg[y*TFB_COLS + x] = tfb_fg_pal_color;
+        // cell's own back -- the console's when it is not known which cell that
+        // was (the rows have moved under it since). Without this the character
+        // the IME cursor was last on stays orange after the cursor has moved
+        // off it.
+        if(x == tfb_cursor_under_x && y == tfb_cursor_under_y) {
+            TFBfg[y*TFB_COLS + x] = tfb_cursor_fg_under;
+            TFBbg[y*TFB_COLS + x] = tfb_cursor_bg_under;
+        } else {
+            TFBfg[y*TFB_COLS + x] = tfb_fg_pal_color;
+        }
     }
     display_mark_dirty_rows(tfb_top_px + y * tfb_font_height_current(), tfb_top_px + (y + 1) * tfb_font_height_current());
 }
@@ -1360,8 +1390,8 @@ void display_tfb_new_row() {
         for(uint8_t i=0;i<visible_rows-1;i++) {
             memcpy(&TFB[i*TFB_COLS], &TFB[(i+1)*TFB_COLS], TFB_COLS*sizeof(uint16_t));
             memcpy(&TFBf[i*TFB_COLS], &TFBf[(i+1)*TFB_COLS], TFB_COLS);
-            memcpy(&TFBfg[i*TFB_COLS], &TFBfg[(i+1)*TFB_COLS], TFB_COLS);
-            memcpy(&TFBbg[i*TFB_COLS], &TFBbg[(i+1)*TFB_COLS], TFB_COLS);
+            memcpy(&TFBfg[i*TFB_COLS], &TFBfg[(i+1)*TFB_COLS], TFB_COLS*sizeof(tulip_px_t));
+            memcpy(&TFBbg[i*TFB_COLS], &TFBbg[(i+1)*TFB_COLS], TFB_COLS*sizeof(tulip_px_t));
         }
         for(uint8_t i=0;i<visible_cols;i++) {
             // A terminal's blank is a space: a row of 0s stops being drawn at
@@ -1492,7 +1522,11 @@ static tulip_px_t term_saved_fg = 0, term_saved_bg = 0;
 // console's own while a session has borrowed the screen.
 typedef struct {
     uint16_t *tfb;
-    uint8_t *f, *fg, *bg;
+    uint8_t *f;
+    // As TFBfg/TFBbg: tulip_px_t, 16 bits on an RGB565 board (the P4s). These
+    // were bytes, and the copies were a byte a cell, so on those boards half of
+    // every colour plane went on the shelf and came back.
+    tulip_px_t *fg, *bg;
     uint8_t x, y;
 } term_screen_t;
 
@@ -1506,7 +1540,9 @@ static term_screen_t term_park_screen;
 static uint8_t term_park_held = TERM_PARK_NONE;
 // The colours the session was drawing in, while something else has the console.
 static int16_t term_paused_format = -1;
-static uint8_t term_paused_fg = 0, term_paused_bg = 0;
+// tulip_px_t, not a byte: on an RGB565 board (the P4s) a colour is 16 bits,
+// and a byte kept only the low half -- white came back as 0x00FF, blue.
+static tulip_px_t term_paused_fg = 0, term_paused_bg = 0;
 
 static char term_reply[TERM_REPLY_MAX];
 static uint8_t term_reply_len = 0;
@@ -1525,7 +1561,11 @@ static uint8_t term_dirty_any = 0;
 // coloured.
 static uint8_t term_cursor_shown = 0;
 static uint8_t term_cursor_x = 0, term_cursor_y = 0;
-static uint8_t term_cursor_f = 0, term_cursor_fg = 0, term_cursor_bg = 0;
+static uint8_t term_cursor_f = 0;
+// The cell's colours are tulip_px_t (16-bit RGB565 on the P4s). As bytes, every
+// cell the cursor rested on came back in the low half of its colour: white
+// text turned blue, which in a remote shell is the first character of each line.
+static tulip_px_t term_cursor_fg = 0, term_cursor_bg = 0;
 
 static inline uint8_t term_rows(void) { return display_tfb_visible_rows(); }
 static inline uint8_t term_cols(void) { return display_tfb_visible_cols(); }
@@ -1586,8 +1626,8 @@ static void term_row_shift(uint8_t row, uint8_t at, uint8_t n, int8_t dir) {
         uint16_t dst = (dir > 0) ? (at + n) : (at);
         memmove(&TFB[base+dst], &TFB[base+src], keep*sizeof(uint16_t));
         memmove(&TFBf[base+dst], &TFBf[base+src], keep);
-        memmove(&TFBfg[base+dst], &TFBfg[base+src], keep);
-        memmove(&TFBbg[base+dst], &TFBbg[base+src], keep);
+        memmove(&TFBfg[base+dst], &TFBfg[base+src], keep*sizeof(tulip_px_t));
+        memmove(&TFBbg[base+dst], &TFBbg[base+src], keep*sizeof(tulip_px_t));
     }
     uint8_t first = (dir > 0) ? at : (cols - n);
     for(uint8_t col=first; col<first+n && col<cols; col++) term_blank_cell(row, col);
@@ -1636,8 +1676,8 @@ static void term_scroll(uint8_t top, uint8_t bot, uint8_t n, int8_t dir) {
         uint8_t src = (dir > 0) ? (uint8_t)(dst + n) : (uint8_t)(dst - n);
         memcpy(&TFB[(uint32_t)dst*TFB_COLS], &TFB[(uint32_t)src*TFB_COLS], TFB_COLS*sizeof(uint16_t));
         memcpy(&TFBf[(uint32_t)dst*TFB_COLS], &TFBf[(uint32_t)src*TFB_COLS], TFB_COLS);
-        memcpy(&TFBfg[(uint32_t)dst*TFB_COLS], &TFBfg[(uint32_t)src*TFB_COLS], TFB_COLS);
-        memcpy(&TFBbg[(uint32_t)dst*TFB_COLS], &TFBbg[(uint32_t)src*TFB_COLS], TFB_COLS);
+        memcpy(&TFBfg[(uint32_t)dst*TFB_COLS], &TFBfg[(uint32_t)src*TFB_COLS], TFB_COLS*sizeof(tulip_px_t));
+        memcpy(&TFBbg[(uint32_t)dst*TFB_COLS], &TFBbg[(uint32_t)src*TFB_COLS], TFB_COLS*sizeof(tulip_px_t));
     }
     for(uint8_t i=0;i<n;i++) {
         uint8_t row = (dir > 0) ? (uint8_t)(bot - i) : (uint8_t)(top + i);
@@ -1803,8 +1843,8 @@ static uint8_t term_screen_alloc(term_screen_t *sc) {
     if(sc->tfb != NULL) return 1;
     sc->tfb = (uint16_t*)malloc_caps(TFB_ROWS*TFB_COLS*sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     sc->f = (uint8_t*)malloc_caps(TFB_ROWS*TFB_COLS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    sc->fg = (uint8_t*)malloc_caps(TFB_ROWS*TFB_COLS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    sc->bg = (uint8_t*)malloc_caps(TFB_ROWS*TFB_COLS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    sc->fg = (tulip_px_t*)malloc_caps(TFB_ROWS*TFB_COLS*sizeof(tulip_px_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    sc->bg = (tulip_px_t*)malloc_caps(TFB_ROWS*TFB_COLS*sizeof(tulip_px_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if(sc->tfb && sc->f && sc->fg && sc->bg) return 1;
     // No room for the shelf. Every caller carries on without it rather than
     // losing the session over it.
@@ -1826,8 +1866,8 @@ static void term_screen_store(term_screen_t *sc) {
     if(sc->tfb == NULL) return;
     memcpy(sc->tfb, TFB, TFB_ROWS*TFB_COLS*sizeof(uint16_t));
     memcpy(sc->f, TFBf, TFB_ROWS*TFB_COLS);
-    memcpy(sc->fg, TFBfg, TFB_ROWS*TFB_COLS);
-    memcpy(sc->bg, TFBbg, TFB_ROWS*TFB_COLS);
+    memcpy(sc->fg, TFBfg, TFB_ROWS*TFB_COLS*sizeof(tulip_px_t));
+    memcpy(sc->bg, TFBbg, TFB_ROWS*TFB_COLS*sizeof(tulip_px_t));
     sc->x = tfb_x_col;
     sc->y = tfb_y_row;
 }
@@ -1836,8 +1876,8 @@ static void term_screen_load(term_screen_t *sc) {
     if(sc->tfb == NULL) return;
     memcpy(TFB, sc->tfb, TFB_ROWS*TFB_COLS*sizeof(uint16_t));
     memcpy(TFBf, sc->f, TFB_ROWS*TFB_COLS);
-    memcpy(TFBfg, sc->fg, TFB_ROWS*TFB_COLS);
-    memcpy(TFBbg, sc->bg, TFB_ROWS*TFB_COLS);
+    memcpy(TFBfg, sc->fg, TFB_ROWS*TFB_COLS*sizeof(tulip_px_t));
+    memcpy(TFBbg, sc->bg, TFB_ROWS*TFB_COLS*sizeof(tulip_px_t));
     tfb_x_col = sc->x;
     tfb_y_row = sc->y;
 }
@@ -1858,8 +1898,8 @@ static void term_screen_swap(term_screen_t *sc) {
     if(sc->tfb == NULL) return;
     term_mem_swap(sc->tfb, TFB, TFB_ROWS*TFB_COLS*sizeof(uint16_t));
     term_mem_swap(sc->f, TFBf, TFB_ROWS*TFB_COLS);
-    term_mem_swap(sc->fg, TFBfg, TFB_ROWS*TFB_COLS);
-    term_mem_swap(sc->bg, TFBbg, TFB_ROWS*TFB_COLS);
+    term_mem_swap(sc->fg, TFBfg, TFB_ROWS*TFB_COLS*sizeof(tulip_px_t));
+    term_mem_swap(sc->bg, TFBbg, TFB_ROWS*TFB_COLS*sizeof(tulip_px_t));
     uint8_t x = sc->x, y = sc->y;
     sc->x = tfb_x_col;
     sc->y = tfb_y_row;
@@ -2218,12 +2258,15 @@ static void term_sgr(uint16_t *p, uint8_t d) {
             case 39: ansi_active_fg_color = tfb_fg_pal_color; break;
             case 49: ansi_active_bg_color = tfb_bg_pal_color; break;
             default:
-                if(code >= 30 && code <= 37) ansi_active_fg_color = ansi_pal[code - 30];
-                else if(code >= 40 && code <= 47) ansi_active_bg_color = ansi_pal[code - 40];
+                // ansi_pal holds palette indexes; PX() makes them pixels, which
+                // on an RGB565 board (the P4s) is not the same number -- taken
+                // as it was, every one of these came out a shade of dark blue.
+                if(code >= 30 && code <= 37) ansi_active_fg_color = PX(ansi_pal[code - 30]);
+                else if(code >= 40 && code <= 47) ansi_active_bg_color = PX(ansi_pal[code - 40]);
                 // The bright half of the sixteen. They are the same eight with
                 // the intensity bit, which in this palette is the second row.
-                else if(code >= 90 && code <= 97) ansi_active_fg_color = ansi_pal[8 + (code - 90)];
-                else if(code >= 100 && code <= 107) ansi_active_bg_color = ansi_pal[8 + (code - 100)];
+                else if(code >= 90 && code <= 97) ansi_active_fg_color = PX(ansi_pal[8 + (code - 90)]);
+                else if(code >= 100 && code <= 107) ansi_active_bg_color = PX(ansi_pal[8 + (code - 100)]);
                 break;
         }
     }
