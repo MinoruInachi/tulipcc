@@ -221,9 +221,28 @@ uint8_t display_tfb_visible_cols(void) {
     return MIN(cols, TFB_COLS);
 }
 
+// Pixel rows at the top of the screen the TFB leaves alone, for LVGL to draw a
+// header in: a compact screen (the CoreP4X's 480x480) gives a TFB app such as
+// the editor a header strip for its task bar, and the text starts below it.
+// TFB row 0 is drawn at this pixel row, and there are that many fewer rows.
+// 0 -- the whole screen -- everywhere else.
+static volatile uint16_t tfb_top_px = 0;
+
 uint8_t display_tfb_visible_rows(void) {
-    uint8_t rows = V_RES / tfb_font_height_current();
+    uint8_t rows = (V_RES - tfb_top_px) / tfb_font_height_current();
     return MIN(rows, TFB_ROWS);
+}
+
+uint16_t display_tfb_top(void) {
+    return tfb_top_px;
+}
+
+void display_tfb_set_top(uint16_t px) {
+    if(px > V_RES / 2) px = V_RES / 2;
+    if(px == tfb_top_px) return;
+    tfb_top_px = px;
+    display_tfb_update(-1);
+    display_mark_dirty();
 }
 
 // The console's pixel rows live in bg_tfb as a ring. Scrolling used to rebuild
@@ -510,6 +529,7 @@ bool IRAM_ATTR display_bounce_empty(void *bounce_buf, int pos_px, int len_bytes,
     // chunk render half of it with the old mapping and half with the new.
     const uint16_t tfb_top = tfb_ring_top;
     const uint16_t tfb_h = tfb_ring_h;
+    const uint16_t tfb_off = tfb_top_px;
     // Copy the bg then the TFB over 
     for(uint8_t rows_relative_px=0;rows_relative_px<bounce_total_rows_px;rows_relative_px++) {
         tulip_px_t * b_ptr = b+(H_RES*rows_relative_px);
@@ -535,8 +555,8 @@ bool IRAM_ATTR display_bounce_empty(void *bounce_buf, int pos_px, int len_bytes,
             tab5_pie_blend(b_ptr + lv_x0, lv_line + lv_x0, lv_len, ALPHA);
         }
 #endif
-        if(tfb_active && bg_tfb != NULL && TFB_pxlen != NULL) {
-            uint16_t tfb_y = tfb_ring_row_in(y, tfb_top, tfb_h);
+        if(tfb_active && bg_tfb != NULL && TFB_pxlen != NULL && y >= tfb_off) {
+            uint16_t tfb_y = tfb_ring_row_in(y - tfb_off, tfb_top, tfb_h);
             tulip_px_t *tfb_line = bg_tfb + (tfb_y * H_RES);
             uint16_t tfb_pxlen = TFB_pxlen[tfb_y];
 #ifdef TAB5
@@ -818,7 +838,7 @@ void display_tfb_update(int8_t tfb_row_hint) {
     }
 
     // Report the damage only once the rows actually hold their new contents.
-    display_mark_dirty_rows(bounce_row_start, bounce_row_end);
+    display_mark_dirty_rows(bounce_row_start + tfb_top_px, bounce_row_end + tfb_top_px);
 }
 void display_reset_bg() {
     bg_pal_color = TULIP_TEAL;
@@ -1252,7 +1272,7 @@ void display_tfb_cursor(uint16_t x, uint16_t y) {
     // inverting it would show no cursor at all. Invert the character instead.
     if(x > 0 && TFB[y*TFB_COLS+x] == TFB_WIDE_CONT) x--;
     // Only this character cell's pixel rows change when the row is next rebuilt.
-    display_mark_dirty_rows(y * tfb_font_height_current(), (y + 1) * tfb_font_height_current());
+    display_mark_dirty_rows(tfb_top_px + y * tfb_font_height_current(), tfb_top_px + (y + 1) * tfb_font_height_current());
     // Put a space char in the TFB if there's nothing here; makes the system draw it
     if(TFB[y*TFB_COLS+x] == 0) TFB[y*TFB_COLS+x] = 32;
     uint8_t f = TFBf[y*TFB_COLS + x];
@@ -1293,7 +1313,7 @@ void display_tfb_uncursor(uint16_t x, uint16_t y) {
         // stays orange after the cursor has moved off it.
         TFBfg[y*TFB_COLS + x] = tfb_fg_pal_color;
     }
-    display_mark_dirty_rows(y * tfb_font_height_current(), (y + 1) * tfb_font_height_current());
+    display_mark_dirty_rows(tfb_top_px + y * tfb_font_height_current(), tfb_top_px + (y + 1) * tfb_font_height_current());
 }
 
 void display_tfb_new_row() {

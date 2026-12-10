@@ -32,6 +32,14 @@ _launcher_font = getattr(lv, "font_montserrat_18", lv.font_montserrat_12) if _to
 # bigger text still fits on one line.
 _task_bar_button_px = 56
 _launcher_width_px = 300 if _touch_ui else 195
+# Background of the header strip an app screen gets on a compact screen, and
+# of the launcher grid behind its tiles.
+_HEADER_BG = 0x10161c
+# What that header calls the built-in apps -- their launcher names -- rather
+# than their module names. An app of its own can call set_title().
+_APP_TITLES = {"juno6": "Juno-6", "voices": "Voices", "drums": "Drums",
+               "worldui": "Tulip World", "wordpad": "Wordpad",
+               "sshterm": "SSH", "edit": "Editor"}
 
 
 # ---- Layout metrics --------------------------------------------------------
@@ -65,6 +73,25 @@ def touch_first():
 def touch_px(mouse_px, finger_px):
     """Size a control: what a mouse can hit, or what a fingertip can."""
     return finger_px if _touch_ui else mouse_px
+
+
+def compact_screen():
+    """True on a touch screen too small to keep the REPL beside a menu or a
+    panel -- the CoreP4X's 480x480. Such a screen gets whole-screen pickers
+    instead of the Tab5's side lists."""
+    w, h = tulip.screen_size()
+    return _touch_ui and min(w, h) < 600
+
+
+def task_bar_size():
+    """(w, h) of the task bar an app screen gets in its top-right corner -- the
+    quit and app-switch buttons -- on a touch screen, so a layout can keep out
+    from under it. That matters on a compact screen (the CoreP4X's 480x480),
+    where an app has no spare width for the buttons to sit over. Elsewhere the
+    shared layouts were drawn around the task bar already, so this is (0, 0)."""
+    if not _touch_ui:
+        return (0, 0)
+    return (2 * _task_bar_button_px, _task_bar_button_px)
 
 
 def _style_task_bar_button(button, label):
@@ -277,19 +304,74 @@ class UIScreen():
         self.kb_group = lv.group_create()
         if(self.name != 'repl'):
             self.kb_group.set_default()
+        # The header strip on a compact screen; see _layout_header().
+        self.bar = None
+        self.title = _APP_TITLES.get(name, name)
+        self._layout_header()
         running_apps[self.name] = self
+
+    def _wants_header(self):
+        # A game owns the whole screen, so it keeps the task bar floating over
+        # it as everywhere else. A TFB screen (the editor) gets the header only
+        # where the TFB can be moved down out of its way (tulip.tfb_top).
+        return (compact_screen() and self.name != 'repl'
+                and not self.game and not self.hide_task_bar
+                and (not self.keep_tfb or hasattr(tulip, 'tfb_top')))
+
+    def _layout_header(self):
+        """On a compact screen an app gets a header strip across the top -- its
+        title, then the quit and switch buttons -- and the rest of the screen
+        below it. On a 480 px wide screen there is nowhere for the task bar to
+        float without covering the app, as it does on the Tulip CC and Tab5."""
+        w, h = tulip.screen_size()
+        if self._wants_header():
+            bar_h = _task_bar_button_px
+            if self.bar is None:
+                self.bar = lv.obj(self.screen)
+                self.bar.set_size(w, bar_h)
+                self.bar.set_pos(0, 0)
+                lv_depad(self.bar)
+                self.bar.set_style_radius(0, lv.PART.MAIN)
+                self.bar.set_style_border_width(0, lv.PART.MAIN)
+                self.bar.set_style_bg_color(lv.color_hex(_HEADER_BG), lv.PART.MAIN)
+                self.bar.set_style_bg_opa(lv.OPA.COVER, lv.PART.MAIN)
+                self.bar.remove_flag(lv.obj.FLAG.SCROLLABLE)
+                title = lv.label(self.bar)
+                title.set_text(self.title)
+                title.set_style_text_font(_launcher_font, 0)
+                title.set_style_text_color(lv.color_hex(0xffffff), 0)
+                title.align(lv.ALIGN.LEFT_MID, 12, 0)
+            self.group.set_size(w, h - bar_h)
+            self.group.set_pos(0, bar_h)
+        elif self.bar is not None:
+            # The buttons went with the bar; draw_task_bar() makes new ones.
+            self.bar.delete()
+            self.bar = None
+            self.alttab_button = None
+            self.quit_button = None
+            self.group.set_size(w, h)
+            self.group.set_pos(0, 0)
+
+    def set_title(self, title):
+        """The name a compact screen's header shows; the app name by default."""
+        self.title = title
+        if self.bar is not None:
+            self.bar.get_child(0).set_text(title)
+
+    def _task_bar_parent(self):
+        return self.bar if self.bar is not None else self.group
 
     def draw_task_bar(self):
         # draw whatever all screens share
         if(self.alttab_button is None):
             if( len(running_apps)>1):
-                self.alttab_button = lv.button(self.group)
+                self.alttab_button = lv.button(self._task_bar_parent())
                 self.alttab_button.set_style_bg_color(pal_to_lv(11), lv.PART.MAIN)
                 self.alttab_button.set_style_radius(0,lv.PART.MAIN)
                 alttab_label = lv.label(self.alttab_button)
                 alttab_label.set_text(lv.SYMBOL.SHUFFLE)
                 _style_task_bar_button(self.alttab_button, alttab_label)
-                self.alttab_button.align_to(self.group, lv.ALIGN.TOP_RIGHT,0,0)
+                self.alttab_button.align_to(self._task_bar_parent(), lv.ALIGN.TOP_RIGHT,0,0)
                 self.alttab_button.add_event_cb(self.alttab_callback, lv.EVENT.CLICKED, self.alttab_cb_data)
         else:
             if(len(running_apps) == 1):
@@ -305,7 +387,7 @@ class UIScreen():
         # return from a script that borrowed the screen, so they piled up.
         if(self.name != "repl"):
             if(self.quit_button is None):
-                self.quit_button = lv.button(self.group)
+                self.quit_button = lv.button(self._task_bar_parent())
                 self.quit_button.set_style_bg_color(pal_to_lv(128), lv.PART.MAIN)
                 self.quit_button.set_style_radius(0,lv.PART.MAIN)
                 quit_label = lv.label(self.quit_button)
@@ -430,6 +512,9 @@ class UIScreen():
         global current_app_string
         current_app_string = self.name
         self.active = True
+        # game and hide_task_bar are set after __init__, so the header can
+        # only be settled now.
+        self._layout_header()
         if(not self.hide_task_bar):
             self.draw_task_bar()
         self.group.set_style_bg_color(pal_to_lv(_screen_bg_color(self)), lv.PART.MAIN)
@@ -443,6 +528,11 @@ class UIScreen():
                 keypad_indev = get_keypad_indev()
                 if keypad_indev is not None:
                     keypad_indev.set_group(self.kb_group)
+
+        if hasattr(tulip, 'tfb_top'):
+            # The TFB starts under the header of a TFB app, and at the top
+            # everywhere else -- the REPL above all.
+            tulip.tfb_top(_task_bar_button_px if (self.keep_tfb and self.bar is not None) else 0)
 
         if(self.name == 'repl'):
             tulip.tfb_start()
@@ -616,9 +706,12 @@ def _repaint_repl_background():
         _draw_repl_background(None)
 
 def _close_launcher():
-    global lv_launcher
+    global lv_launcher, _launcher_stopped_tfb
     lv_launcher.delete()
     lv_launcher = None
+    if _launcher_stopped_tfb:
+        _launcher_stopped_tfb = False
+        tulip.tfb_start()
     _repaint_repl_background()
 
 # Apps that ship in tulip/fs/tulip/ex rather than frozen into the firmware:
@@ -674,11 +767,97 @@ def launcher_cb(e):
                 machine.reset()
 
 
+def _launcher_entries():
+    """(symbol, label) for every launcher entry but Close, in launcher order.
+    launcher_cb() dispatches on the label."""
+    entries = [(lv.SYMBOL.HOME, "Tulip World"), (lv.SYMBOL.AUDIO, "Voices"),
+               (lv.SYMBOL.AUDIO, "Juno-6"), (lv.SYMBOL.NEXT, "Drums")]
+    if tulip.board() == "TAB5":
+        # All of these are laid out for a touch screen; loopstudio needs all
+        # 1280 px.
+        for text in ("Loopstudio", "Kanplay", "Scope"):
+            entries.append((lv.SYMBOL.AUDIO, text))
+    entries += [(lv.SYMBOL.FILE, "Editor"), (lv.SYMBOL.KEYBOARD, "Keyboard"),
+                (lv.SYMBOL.FILE, "Wordpad"), (lv.SYMBOL.WIFI, "Wi-Fi"),
+                (lv.SYMBOL.DRIVE, "SSH"), (lv.SYMBOL.POWER, "Reset")]
+    return entries
+
+
+# Set while the launcher grid has the TFB switched off: the REPL text is drawn
+# above LVGL, so it would show through the grid otherwise.
+_launcher_stopped_tfb = False
+
+_LAUNCHER_GRID_COLS = 3
+_LAUNCHER_TILE_GAP = 6
+_LAUNCHER_TILE_COLOR = 0x2a3a4a
+_LAUNCHER_TILE_COLORS = {"Close": 0x4a4a4a, "Reset": 0x6a2a2a}
+
+
+def _launcher_grid():
+    """The launcher on a compact screen: every entry as a tile, the whole
+    screen, no scrolling. Close takes the last tile, which is the bottom-right
+    corner the launcher button sits in, so the same spot opens and closes it."""
+    global lv_launcher, _launcher_stopped_tfb
+    w, h = tulip.screen_size()
+    entries = _launcher_entries() + [(lv.SYMBOL.CLOSE, "Close")]
+    cols = _LAUNCHER_GRID_COLS
+    rows = (len(entries) + cols - 1) // cols
+    gap = _LAUNCHER_TILE_GAP
+    tile_w = (w - gap * (cols + 1)) // cols
+    tile_h = (h - gap * (rows + 1)) // rows
+    icon_font = getattr(lv, "font_montserrat_36", _launcher_font)
+
+    grid = lv.obj(repl_screen.group)
+    lv_launcher = grid
+    grid.add_flag(lv.obj.FLAG.HIDDEN)
+    grid.set_size(w, h)
+    grid.set_pos(0, 0)
+    grid.set_style_pad_all(0, lv.PART.MAIN)
+    grid.set_style_border_width(0, lv.PART.MAIN)
+    grid.set_style_radius(0, lv.PART.MAIN)
+    grid.set_style_bg_color(lv.color_hex(_HEADER_BG), lv.PART.MAIN)
+    grid.set_style_bg_opa(lv.OPA.COVER, lv.PART.MAIN)
+    grid.remove_flag(lv.obj.FLAG.SCROLLABLE)
+
+    # The last row is right-aligned so Close lands in the corner even when the
+    # entries do not fill the grid.
+    first_last_row = (rows - 1) * cols
+    last_row_count = len(entries) - first_last_row
+    for i, (symbol, text) in enumerate(entries):
+        r, c = divmod(i, cols)
+        if i >= first_last_row:
+            c += cols - last_row_count
+        tile = lv.button(grid)
+        tile.set_size(tile_w, tile_h)
+        tile.set_pos(gap + c * (tile_w + gap), gap + r * (tile_h + gap))
+        tile.set_style_radius(8, lv.PART.MAIN)
+        tile.set_style_bg_color(lv.color_hex(_LAUNCHER_TILE_COLORS.get(text, _LAUNCHER_TILE_COLOR)),
+                                lv.PART.MAIN)
+        # launcher_cb() reads the label from child 1, as a list button has it.
+        icon = lv.label(tile)
+        icon.set_text(symbol)
+        icon.set_style_text_font(icon_font, 0)
+        icon.align(lv.ALIGN.CENTER, 0, -tile_h // 8)
+        label = lv.label(tile)
+        label.set_text(text)
+        label.set_style_text_font(_launcher_font, 0)
+        label.align(lv.ALIGN.BOTTOM_MID, 0, -tile_h // 10)
+        tile.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
+
+    if not _launcher_stopped_tfb:
+        _launcher_stopped_tfb = True
+        tulip.tfb_stop()
+    grid.remove_flag(lv.obj.FLAG.HIDDEN)
+
+
 # Draw a lvgl list box as a little launcher
 def launcher(ignore=True):
     global lv_launcher
     if(lv_launcher is not None):
         _close_launcher()
+        return
+    if compact_screen():
+        _launcher_grid()
         return
     lv_launcher = lv.list(UIElement.temp_screen)
     lv_launcher.add_flag(lv.obj.FLAG.HIDDEN)
@@ -686,34 +865,9 @@ def launcher(ignore=True):
     lv_launcher.set_size(_launcher_width_px, launcher_height)
     lv_launcher.set_align(lv.ALIGN.BOTTOM_RIGHT)
     lv_launcher.set_style_text_font(_launcher_font,0)
-    b_close = lv_launcher.add_button(lv.SYMBOL.CLOSE, "Close")
-    b_close.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    b_pattern = lv_launcher.add_button(lv.SYMBOL.HOME, "Tulip World")
-    b_pattern.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    b_voices = lv_launcher.add_button(lv.SYMBOL.AUDIO, "Voices")
-    b_voices.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    b_juno = lv_launcher.add_button(lv.SYMBOL.AUDIO, "Juno-6")
-    b_juno.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    b_drums = lv_launcher.add_button(lv.SYMBOL.NEXT, "Drums")
-    b_drums.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    if tulip.board() == "TAB5":
-        # All of these are laid out for a touch screen; loopstudio needs all
-        # 1280 px.
-        for text in ("Loopstudio", "Kanplay", "Scope"):
-            b_ex = lv_launcher.add_button(lv.SYMBOL.AUDIO, text)
-            b_ex.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    b_editor = lv_launcher.add_button(lv.SYMBOL.FILE, "Editor")
-    b_editor.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    b_keyboard = lv_launcher.add_button(lv.SYMBOL.KEYBOARD, "Keyboard")
-    b_keyboard.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    b_wordpad = lv_launcher.add_button(lv.SYMBOL.FILE, "Wordpad")
-    b_wordpad.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    b_wifi = lv_launcher.add_button(lv.SYMBOL.WIFI, "Wi-Fi")
-    b_wifi.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    b_ssh = lv_launcher.add_button(lv.SYMBOL.DRIVE, "SSH")
-    b_ssh.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
-    b_power = lv_launcher.add_button(lv.SYMBOL.POWER,"Reset")
-    b_power.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
+    for symbol, text in [(lv.SYMBOL.CLOSE, "Close")] + _launcher_entries():
+        b = lv_launcher.add_button(symbol, text)
+        b.add_event_cb(launcher_cb, lv.EVENT.CLICKED, None)
     if tulip.is_p4():
         # Pad the rows out into finger-sized targets before measuring, so the
         # height below still lands on a whole button.
