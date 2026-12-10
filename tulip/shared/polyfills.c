@@ -32,6 +32,21 @@ void * malloc_caps_block(uint32_t size, uint32_t flags) {
     return malloc_caps(size, flags);
 }
 
+// amy's alloc_osc() takes each osc's state block from here. amy.c aligns it
+// to 32 bytes (AMY_OSC_ALIGN) for speed only; ports that define
+// MALLOC_CAPS_DEFINED skip amy.c's allocators, so mirror that here.
+// free() stays the deallocator (under IDF free() == heap_caps_free()).
+// Only those ports get it: everywhere else amy.c defines it.
+#ifdef MALLOC_CAPS_DEFINED
+void * malloc_caps_osc(uint32_t size, uint32_t flags) {
+#ifdef ESP_PLATFORM
+    return heap_caps_aligned_alloc(32, (size + 31u) & ~31u, flags);
+#else
+    return malloc_caps(size, flags);
+#endif
+}
+#endif
+
 
 #ifndef ESP_PLATFORM
 

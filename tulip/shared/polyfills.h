@@ -28,6 +28,7 @@ uint32_t get_ticks_ms();
 int64_t get_time_us();
 void * malloc_caps(uint32_t size, uint32_t flags);
 void * malloc_caps_block(uint32_t size, uint32_t flags);
+void * malloc_caps_osc(uint32_t size, uint32_t flags);
 void *calloc_caps(uint32_t align, uint32_t count, uint32_t size, uint32_t flags);
 void *realloc_caps(void* ptr, uint32_t size, uint32_t caps);
 void free_caps(void *ptr);
