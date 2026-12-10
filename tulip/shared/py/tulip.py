@@ -295,12 +295,13 @@ def desktop_copy_sys(dest):
 
 # Where upgrade() looks for firmware: (GitHub repo, rolling release tag) per
 # board. Tulip and AMYboard release continuously from shorepine/tulipcc to their
-# own rolling tag. TAB5 is a fork port -- it is not built upstream, so it OTAs
-# from the fork's own rolling 'tab5' release (.github/workflows/tab5-release.yml)
-# instead. Boards not listed here use the default.
+# own rolling tag. TAB5 and COREP4X are fork ports -- not built upstream, so
+# each OTAs from the fork's own rolling release (.github/workflows/tab5-release.yml
+# and corep4x-release.yml) instead. Boards not listed here use the default.
 _RELEASE_REPOS = {
     "AMYBOARD": ("shorepine/tulipcc",    "amyboard"),
     "TAB5":     ("MinoruInachi/tulipcc", "tab5"),
+    "COREP4X":  ("MinoruInachi/tulipcc", "corep4x"),
 }
 _DEFAULT_RELEASE_REPO = ("shorepine/tulipcc", "tulip")
 

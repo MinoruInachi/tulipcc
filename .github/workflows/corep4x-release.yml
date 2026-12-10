@@ -1,0 +1,162 @@
+name: CoreP4X firmware release
+
+# Continuous CoreP4X (ESP32-P4 / M5Stack CoreP4X, 480x480) release on push to
+# dev_tab5: build the COREP4X board and publish to the rolling 'corep4x' GitHub
+# release.
+#
+# The CoreP4X is the Tab5's port built for another board (boards/COREP4X
+# compiles the boards/TAB5 sources with COREP4X branches), so this is
+# tab5-release.yml with the board swapped. Read that file's header for the
+# reasons behind the shape -- the rolling tag kept non-latest, no 'drums'
+# partition, the tag force-moved to each released commit, the committed
+# dependencies.lock -- all of which hold here unchanged. What differs:
+#
+#  1. The build goes into its own directory, build-COREP4X, as it does on a
+#     developer's machine where the Tab5's build/ sits next to it, and
+#     `fs_create.py corep4x` reads it from there.
+#
+#  2. /sys is the CoreP4X's own: fs_create.py leaves out the examples that need
+#     the Tab5's 1280x720 screen or its camera (COREP4X_LEFT_OUT). Locally the
+#     images are named corep4x-* so they never overwrite the Tab5's tulip-* in
+#     the shared dist/; they are published here under the tulip-* names
+#     tulip.upgrade() looks for. This release holds only CoreP4X images, so
+#     tulip-sys.bin here is the CoreP4X's /sys.
+#
+# tulip.upgrade() on a CoreP4X fetches from THIS release: get_latest_release()
+# in tulip/shared/py/tulip.py maps board "COREP4X" to the fork repo and the
+# 'corep4x' tag. That makes the asset names load-bearing.
+#
+# Publishing is gated on dev_tab5, so a workflow_dispatch from any other branch
+# is a safe dry run, and the dry_run input forces one on dev_tab5 too.
+
+on:
+  push:
+    branches: [ "dev_tab5" ]
+    paths:
+      - 'amy'
+      - 'micropython'
+      - 'tulip/esp32p4/**'
+      - 'tulip/shared/**'
+      - 'tulip/fs/tulip/**'
+      - 'tulip/fs_create.py'
+      - 'lv_binding_micropython_tulip/**'
+      - '.github/workflows/corep4x-release.yml'
+      - '.github/corep4x-release-notes.md'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build only; do not publish to the rolling corep4x release'
+        type: boolean
+        default: false
+
+concurrency:
+  group: corep4x-firmware-release   # serialize releases; never cancel a half-done one
+  cancel-in-progress: false
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write                # create + clobber the 'corep4x' release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # See tab5-release.yml: fills MICROPY_GIT_TAG / MICROPY_GIT_HASH, without
+      # which py/makeversionhdr.py exits 1.
+      - uses: ./.github/actions/micropython-version
+
+      - name: Build COREP4X firmware + assemble images
+        uses: espressif/esp-idf-ci-action@v1
+        env:
+          MICROPY_GIT_TAG: ${{ env.MICROPY_GIT_TAG }}
+          MICROPY_GIT_HASH: ${{ env.MICROPY_GIT_HASH }}
+        with:
+          esp_idf_version: v5.5.5
+          target: esp32p4
+          path: tulip/esp32p4
+          # As tab5-release.yml (clang for the LVGL binding generation, the
+          # component manager's new-version check off), with the CoreP4X board
+          # and its build directory. The action wraps this whole string in
+          # single quotes, so it must not contain any.
+          command: >-
+            export IDF_COMPONENT_CHECK_NEW_VERSION=0 &&
+            if ! command -v clang > /dev/null; then
+            apt-get update && apt-get install -y --no-install-recommends clang;
+            fi &&
+            python -m pip install littlefs-python &&
+            idf.py -DMICROPY_BOARD=COREP4X -B build-COREP4X build &&
+            cd .. &&
+            python fs_create.py corep4x
+
+      - name: Stage release assets
+        # dist/ is root-owned (made inside the esp-idf-ci-action container), so
+        # stage into RUNNER_TEMP -- and rename corep4x-* to the tulip-* names
+        # tulip.upgrade() asks for on the way.
+        id: stage
+        run: |
+          set -euo pipefail
+          DATE_CODE="$(date -u +%Y%m%d)"
+          echo "date_code=${DATE_CODE}" >> "$GITHUB_OUTPUT"
+          D=tulip/esp32p4/dist
+          cp "$D/corep4x-full-COREP4X.bin"     "${RUNNER_TEMP}/tulip-full-COREP4X.bin"
+          cp "$D/corep4x-firmware-COREP4X.bin" "${RUNNER_TEMP}/tulip-firmware-COREP4X.bin"
+          cp "$D/corep4x-sys.bin"              "${RUNNER_TEMP}/tulip-sys.bin"
+          cp "$D/corep4x-full-COREP4X.bin"     "${RUNNER_TEMP}/tulip-full-COREP4X-${DATE_CODE}.bin"
+          ls -l "${RUNNER_TEMP}"/tulip-*.bin
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: corep4x-firmware
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/tulip-full-COREP4X.bin
+            ${{ runner.temp }}/tulip-firmware-COREP4X.bin
+            ${{ runner.temp }}/tulip-sys.bin
+
+      - name: Publish to the rolling 'corep4x' release
+        if: github.ref == 'refs/heads/dev_tab5' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DATE_CODE: ${{ steps.stage.outputs.date_code }}
+        run: |
+          set -euo pipefail
+          if ! gh release view corep4x >/dev/null 2>&1; then
+            gh release create corep4x \
+              --target "$GITHUB_SHA" \
+              --latest=false \
+              --title "Tulip for M5Stack CoreP4X (rolling)" \
+              --notes "Rolling CoreP4X build. Placeholder notes; the publish step rewrites this with the built commit."
+          fi
+          # Stable asset names -- tulip.upgrade() looks these up by exact name.
+          gh release upload --clobber corep4x \
+            "${RUNNER_TEMP}/tulip-full-COREP4X.bin" \
+            "${RUNNER_TEMP}/tulip-firmware-COREP4X.bin" \
+            "${RUNNER_TEMP}/tulip-sys.bin"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/corep4x" --jq '.assets[].name' \
+            | { grep -E '^tulip-full-COREP4X-[0-9]{8}\.bin$' || true; } \
+            | { grep -v "${DATE_CODE}" || true; } \
+            | while read -r stale; do gh release delete-asset corep4x "$stale" --yes; done
+          gh release upload --clobber corep4x \
+            "${RUNNER_TEMP}/tulip-full-COREP4X-${DATE_CODE}.bin"
+          AMY_SHA="$(git -C amy rev-parse HEAD)"
+          MPY_SHA="$(git -C micropython rev-parse HEAD)"
+          sed -e "s|@DATE_CODE@|${DATE_CODE}|g" \
+              -e "s|@COMMIT@|${GITHUB_SHA}|g" \
+              -e "s|@RUN_ID@|${GITHUB_RUN_ID}|g" \
+              -e "s|@RUN_URL@|${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}|g" \
+              -e "s|@AMY_SHA@|${AMY_SHA}|g" \
+              -e "s|@MPY_SHA@|${MPY_SHA}|g" \
+              .github/corep4x-release-notes.md > "${RUNNER_TEMP}/notes.md"
+          if grep -q '@[A-Z_]\+@' "${RUNNER_TEMP}/notes.md"; then
+            echo "::error::unsubstituted placeholder left in the release notes"
+            grep -n '@[A-Z_]\+@' "${RUNNER_TEMP}/notes.md"
+            exit 1
+          fi
+          # Move the rolling tag onto the built commit, after the assets -- see
+          # tab5-release.yml for why it takes the git refs API.
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/corep4x" \
+            -f sha="$GITHUB_SHA" -F force=true --silent
+          gh release edit corep4x --latest=false --notes-file "${RUNNER_TEMP}/notes.md"
