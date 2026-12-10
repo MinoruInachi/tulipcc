@@ -5,26 +5,37 @@ import os
 import subprocess
 import sys
 
-USAGE = "Usage: python fs_create.py (amyboard,tulip,tab5) [flash]"
+USAGE = "Usage: python fs_create.py (amyboard,tulip,tab5,corep4x) [flash]"
 
-# distro -> (port directory, esptool chip, ../fs source directory, asset prefix)
+# distro -> (port directory, esptool chip, ../fs source directory, asset prefix,
+#            build directory)
 #
-# The four are separate concepts, which only coincide for the two ESP32-S3
+# The first four are separate concepts, which only coincide for the two ESP32-S3
 # distros. Tab5 is Tulip on ESP32-P4: it ships the same /sys contents and the
 # same published asset names as `tulip`, from a different port directory and for
-# a different chip.
+# a different chip. The CoreP4X is the same port built into its own directory
+# (idf.py -DMICROPY_BOARD=COREP4X -B build-COREP4X), with a /sys of its own --
+# see COREP4X_LEFT_OUT -- so its images are named apart from the Tab5's.
 DISTROS = {
-    'tulip':    ('esp32s3',  'esp32s3', 'tulip',    'tulip'),
-    'amyboard': ('amyboard', 'esp32s3', 'amyboard', 'amyboard'),
-    'tab5':     ('esp32p4',  'esp32p4', 'tulip',    'tulip'),
+    'tulip':    ('esp32s3',  'esp32s3', 'tulip',    'tulip',    'build'),
+    'amyboard': ('amyboard', 'esp32s3', 'amyboard', 'amyboard', 'build'),
+    'tab5':     ('esp32p4',  'esp32p4', 'tulip',    'tulip',    'build'),
+    'corep4x':  ('esp32p4',  'esp32p4', 'tulip',    'corep4x',  'build-COREP4X'),
 }
+
+# What the CoreP4X's /sys leaves out: the examples that need the Tab5's
+# 1280x720 screen or its camera, which do not work on a 480x480 panel with no
+# camera. A folder leaves out everything in it.
+COREP4X_LEFT_OUT = ['ex/kanplay', 'ex/loopstudio', 'ex/scope.py', 'ex/pieces',
+                    'ex/camera.py', 'ex/solitaire.py', 'ex/spriteedit.py',
+                    'ex/rgb565.py']
 
 if(len(sys.argv)<2 or sys.argv[1] not in DISTROS):
     print(USAGE)
     sys.exit(1)
 
 distro = sys.argv[1]
-port_dir, chip, fs_source, prefix = DISTROS[distro]
+port_dir, chip, fs_source, prefix, build_dir = DISTROS[distro]
 
 # Ship editable copies of the built-in apps as /sys/ex/my_*.py -- the frozen
 # originals are read-only, and the docs point users at these copies to edit.
@@ -44,7 +55,7 @@ sys.path.append(parttool_dir)  # this enables Python to find parttool module
 from parttool import *  # import all names inside parttool module
 import gen_esp32part as gen
 
-if(not os.path.exists('build/flash_args')):
+if(not os.path.exists(build_dir + '/flash_args')):
     print("Run this after a successful build only")
     sys.exit()
 
@@ -61,7 +72,7 @@ good_exts = [".txt", ".png", ".py", ".json", ".obj", ".wav", ".mid", ".z",
 source_folders = ['app','ex','im']
 
 # Get the partition info from the built partition table
-partition_table_file = "build/partition_table/partition-table.bin"
+partition_table_file = build_dir + "/partition_table/partition-table.bin"
 with open(partition_table_file, 'rb') as f:
     partition_table = gen.PartitionTable.from_binary(f.read())
 vfs_partition = partition_table.find_by_name('vfs')
@@ -82,7 +93,7 @@ lfs.mount(fs, cfg)
 copy_to_lfs('boot.py', 'boot.py')
 
 print("writing VFS .bin file...")
-with open("build/%s-vfs.bin" % (prefix),"wb") as fh:
+with open("%s/%s-vfs.bin" % (build_dir, prefix),"wb") as fh:
     fh.write(cfg.user_context.buffer)
 print("... done.")
 
@@ -106,9 +117,19 @@ if fs_source == 'tulip' and sys_partition.size < 0x400000:
     left_out = ['ex/startrek.py', 'ex/spriteedit.py']
     print("system partition under 4 MiB: leaving out %s" % ', '.join(left_out))
 
+if distro == 'corep4x':
+    left_out += COREP4X_LEFT_OUT
+    print("CoreP4X: leaving out %s" % ', '.join(COREP4X_LEFT_OUT))
+
+def is_left_out(path):
+    for p in left_out:
+        if path == p or path.startswith(p + '/'):
+            return True
+    return False
+
 def wanted_file(folder, file):
     return (os.path.splitext(file)[1].lower() in good_exts
-            and folder + '/' + file not in left_out)
+            and not is_left_out(folder + '/' + file))
 
 def has_wanted_files(folder):
     for file in os.listdir(folder):
@@ -140,7 +161,7 @@ for folder in folders:
 os.chdir(cur_dir)
 
 print("writing sys .bin file...")
-with open("build/%s-sys.bin" % (prefix),"wb") as fh:
+with open("%s/%s-sys.bin" % (build_dir, prefix),"wb") as fh:
     fh.write(cfg.user_context.buffer)
 print("... done.")
 
@@ -158,22 +179,22 @@ if drums_partition is not None:
     if len(drums_bin) > drums_partition.size:
         raise SystemExit("drums.bin (%d bytes) does not fit the drums partition (%d bytes)"
                          % (len(drums_bin), drums_partition.size))
-    with open('build/%s-drums.bin' % (prefix), 'wb') as fh:
+    with open('%s/%s-drums.bin' % (build_dir, prefix), 'wb') as fh:
         fh.write(drums_bin)
     print("drums.bin: %d bytes into %s partition at %s" % (
         len(drums_bin), 'drums', hex(drums_partition.offset)))
 
 # Update the flash_args file to have the sys and user partitions
-flash_args = open('build/flash_args','r').read().split('\n')[:-1]
+flash_args = open(build_dir + '/flash_args','r').read().split('\n')[:-1]
 flash_args.append('%s %s-sys.bin' % (hex(sys_partition.offset), prefix))
 flash_args.append('%s %s-vfs.bin' % (hex(vfs_partition.offset), prefix))
 if drums_partition is not None:
     flash_args.append('%s %s-drums.bin' % (hex(drums_partition.offset), prefix))
-new_flash_args = open('build/flash_args_%s' % (prefix),'w')
+new_flash_args = open('%s/flash_args_%s' % (build_dir, prefix),'w')
 for f in flash_args:
     new_flash_args.write('%s\n' % (f))
 new_flash_args.close()
-os.chdir('build')
+os.chdir(build_dir)
 # check_call, not os.system: a failed merge here used to leave a stale
 # dist/*-full-*.bin behind and still exit 0, which CI would happily publish.
 subprocess.check_call(['esptool.py', '--chip', chip, 'merge_bin',
@@ -182,11 +203,11 @@ os.chdir('..')
 
 # I don't love this but it works
 # i wonder if i can get CMake to pass along MICROPY_BOARD to this program in a shell instead
-MICROPY_BOARD = subprocess.check_output("grep MICROPY_BOARD build/CMakeCache.txt | cut -d '=' -f2 | awk '{print $1}'",shell=True)[:-1].decode('ascii')
+MICROPY_BOARD = subprocess.check_output("grep MICROPY_BOARD " + build_dir + "/CMakeCache.txt | cut -d '=' -f2 | awk '{print $1}'",shell=True)[:-1].decode('ascii')
 os.system("mkdir -p dist")
-os.system("cp build/%s.bin dist/%s-full-%s.bin" % (prefix, prefix, MICROPY_BOARD))
-os.system("cp build/micropython.bin dist/%s-firmware-%s.bin" % (prefix, MICROPY_BOARD))
-os.system("cp build/%s-sys.bin dist/%s-sys.bin" %(prefix, prefix))
+os.system("cp %s/%s.bin dist/%s-full-%s.bin" % (build_dir, prefix, prefix, MICROPY_BOARD))
+os.system("cp %s/micropython.bin dist/%s-firmware-%s.bin" % (build_dir, prefix, MICROPY_BOARD))
+os.system("cp %s/%s-sys.bin dist/%s-sys.bin" %(build_dir, prefix, prefix))
 
 # Optionally do the flash of the whole image
 if(len(sys.argv)>2):
