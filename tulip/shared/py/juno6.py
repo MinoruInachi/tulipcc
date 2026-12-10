@@ -16,6 +16,16 @@ COLOR_KNOB = 0
 COLOR_CONTROL = 36
 COLOR_ACCENT = 3
 COLOR_TEXT = 255
+LV_FLAG_HIDDEN = getattr(lv.obj.FLAG, 'HIDDEN', 1)
+
+# 480x480 (the CoreP4X): the panel is split over three pages switched from
+# tabs in the app's header -- see _build_compact(). Decided at import, because
+# the sections are built then and the slider height is a class attribute.
+_COMPACT = getattr(tulip, 'compact_screen', lambda: False)()
+_COMPACT_MARGIN = 4
+# The patch and channel row, then the sections under it.
+_COMPACT_ROW_Y = 6
+_COMPACT_SECTIONS_Y = 62
 
 
 def _style_text(obj):
@@ -216,7 +226,7 @@ class JunoSlider(tulip.UIElement):
     # travel is worth having anyway: this is a synth panel, and the real Juno-6
     # had long throws.
     width = tulip.touch_px(15, 24)
-    height = tulip.touch_px(130, 440)
+    height = 248 if _COMPACT else tulip.touch_px(130, 440)
     # The height / width of the slider unit (+ label and value) is slightly bigger than the slider
     total_height = height + 85
     total_width = width + 25
@@ -650,10 +660,16 @@ def get_active_midi_channels_as_str():
 # and the channel_selector attempts to manipulate it, so it's good if it exists.
 # The patch names are the long ones, and the row they sit on has width to spare
 # on a 1280 panel -- but not all of it: the task bar owns the top right corner.
+# On a compact screen the two share one row, so the channel gets a short label.
+_COMPACT_CHANNEL_W = 120
+_screen_w = tulip.screen_size()[0]
 patch_selector = JunoDropDown("Patch", patches.patches[:128], setup_from_patch_number, initial_value=current_juno().patch_number,
-                              width=430 + tulip.screen_extra_w() // 2)
+                              width=(_screen_w - 2 * _COMPACT_MARGIN - _COMPACT_CHANNEL_W - 8) if _COMPACT
+                              else 430 + tulip.screen_extra_w() // 2)
 
-channel_selector = JunoDropDown('Assigned Juno Channel:', get_active_midi_channels_as_str(), setup_from_midi_chan_str, set_fn_takes_item_str=True)
+channel_selector = JunoDropDown('Ch' if _COMPACT else 'Assigned Juno Channel:', get_active_midi_channels_as_str(),
+                                setup_from_midi_chan_str, set_fn_takes_item_str=True,
+                                **({'width': _COMPACT_CHANNEL_W} if _COMPACT else {}))
 
 # Hook for voices.py to change the patch.
 def update_patch_for_channel(channel, patch_num):
@@ -755,6 +771,71 @@ def quit(screen):
     if hasattr(midi, 'remove_callback'):
         midi.remove_callback(midi_event_cb)
 
+# Header tabs on a compact screen. Three of them have to fit between the
+# header's title and its quit and switch buttons.
+_TAB_W = 84
+_TAB_H = 44
+_TAB_FONT = lv.font_tulip_15 if tulip.touch_first() else lv.font_tulip_11
+
+
+def _build_compact(screen):
+    """480x480: the eight sections are a 1024px row, so they are split over
+    three pages in the same place -- the oscillator (LFO, DCO), the filter
+    and amp (HPF, VCF, VCA), and the envelope with chorus and portamento --
+    switched from tabs in the app's header. Patch and channel stay above them
+    on every page."""
+    sw = tulip.screen_size()[0]
+    screen.offset_x = _COMPACT_MARGIN
+    screen.offset_y = _COMPACT_SECTIONS_Y
+    screen.pages = [("DCO", [lfo, dco]), ("VCF", [hpf, vcf, vca]), ("ENV", [env, ch, port])]
+    for _, sections in screen.pages:
+        # Each page starts at the left edge again, at the same height.
+        screen.last_obj_added = None
+        screen.add(sections)
+    # Without their padding: it makes the row 72px, and the bottom of it --
+    # painted in the background colour -- covered the section headers.
+    # The label is aligned to the group's top; centre it on the dropdown.
+    for selector in (patch_selector, channel_selector):
+        tulip.lv_depad(selector.group)
+        selector.label.align(lv.ALIGN.LEFT_MID, 0, 0)
+        selector.dropdown.align_to(selector.label, lv.ALIGN.OUT_RIGHT_MID, 6, 0)
+    screen.add(patch_selector, x=_COMPACT_MARGIN, y=_COMPACT_ROW_Y)
+    screen.add(channel_selector, x=sw - _COMPACT_MARGIN - _COMPACT_CHANNEL_W, y=_COMPACT_ROW_Y)
+
+    bar_h = tulip.task_bar_size()[1] if screen.bar is not None else 0
+    parent = screen.bar if screen.bar is not None else screen.group
+    # After the header's title, before its quit and switch buttons.
+    x = 88
+    y = (bar_h - _TAB_H) // 2 if screen.bar is not None else 0
+    screen.page_tabs = []
+    for i, (name, _) in enumerate(screen.pages):
+        tab = lv.button(parent)
+        tab.set_size(_TAB_W, _TAB_H)
+        tab.set_pos(x, y)
+        tab.set_style_radius(6, lv.PART.MAIN)
+        tab.set_style_shadow_width(0, lv.PART.MAIN)
+        label = lv.label(tab)
+        label.set_text(name)
+        label.set_style_text_font(_TAB_FONT, 0)
+        _style_text(label)
+        label.center()
+        tab.add_event_cb(lambda e, i=i: _show_page(screen, i), lv.EVENT.CLICKED, None)
+        screen.page_tabs.append(tab)
+        x += _TAB_W + 6
+    _show_page(screen, 0)
+
+
+def _show_page(screen, index):
+    for i, (_, sections) in enumerate(screen.pages):
+        for section in sections:
+            if i == index:
+                section.group.remove_flag(LV_FLAG_HIDDEN)
+            else:
+                section.group.add_flag(LV_FLAG_HIDDEN)
+        screen.page_tabs[i].set_style_bg_color(
+            tulip.pal_to_lv(COLOR_ACCENT if i == index else COLOR_CONTROL), lv.PART.MAIN)
+
+
 def run(screen):
     (screen_w, screen_h) = tulip.screen_size()
     screen.offset_y = 100
@@ -762,6 +843,11 @@ def run(screen):
     screen.activate_callback = activate
     screen.deactivate_callback = deactivate
     screen.set_bg_color(COLOR_BG)
+    if _COMPACT:
+        _build_compact(screen)
+        screen.present()
+        _finish_run(screen)
+        return
     screen.add([lfo, dco, hpf, vcf, vca, env, ch])
     # PORT is one slider, and at 1024 it never fitted on the end of the row --
     # it was parked below the panel, where the channel selector crowded it. Put
@@ -780,7 +866,10 @@ def run(screen):
     # channel_selector affects patch_selector, so it is placed to the left.
     screen.add(channel_selector, x=20, y=20) # relative=patch_selector, direction=lv.ALIGN.OUT_RIGHT_MID)
     screen.present()
+    _finish_run(screen)
 
+
+def _finish_run(screen):
     # Hook for communication from voices.py/midi.py.
     screen.update_patch_for_channel_hook = update_patch_for_channel
     screen.refresh_with_new_music_map = refresh_with_new_music_map
