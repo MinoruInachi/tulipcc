@@ -44,6 +44,9 @@ uint32_t tab5_usb_close_errors(void);
 uint32_t tab5_usb_free_errors(void);
 // VBUS cycles performed because nothing enumerated in time.
 uint32_t tab5_usb_enum_retries(void);
+// Fully enumerated devices the host library holds, hubs included. A hub gets
+// no NEW_DEV (the hub driver keeps it), so attach_count never counts one.
+int tab5_usb_device_count(void);
 
 // Root-port state. `connected` is the only way to tell an empty connector from
 // a device that attached and failed to enumerate: the client API only reports

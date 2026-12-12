@@ -1247,6 +1247,16 @@ static void retry_enumeration_if_stuck(int64_t now_ms)
     if ((now_ms - s_port_connected_at_ms) < TAB5_USB_ENUM_TIMEOUT_MS) {
         return;
     }
+    // A hub enumerates without a NEW_DEV: usb_host.c hands it to the hub driver
+    // and tells no client, so s_attach_count stays put for a hub on the root
+    // port. Ask the host library instead. Without this, a keyboard with a
+    // built-in hub (or one behind a hub) had VBUS cut every ~3 s, the hub
+    // driver never got as far as its downstream ports, and the device never
+    // showed up at all.
+    if (tab5_usb_device_count() > 0) {
+        s_enum_retries_left = 0;
+        return;
+    }
 
     s_enum_retries_left--;
     s_enum_retry_count++;
@@ -1349,16 +1359,45 @@ static void recover_midi_out(int64_t now_ms)
     }
 }
 
+/*
+ * Run the root port as a Full-Speed host.
+ *
+ * The host library (espressif/usb 1.5) has no transaction translator: a
+ * Full/Low-Speed device below a High-Speed hub is refused outright ("transaction
+ * translator (TT) is not supported" in hub.c). Every MIDI keyboard and HID
+ * device is Full or Low Speed, so a keyboard with a hub built in, or any
+ * keyboard on a hub, never enumerated -- the hub itself came up at High Speed
+ * and disabled the port the keyboard was on.
+ *
+ * With FSLSSupp set the controller does not answer a High-Speed chirp, so a hub
+ * falls back to Full Speed too, and its downstream devices need no TT. Nothing
+ * this port drives needs High Speed. espressif/usb 1.6 has this as
+ * usb_host_config_t.fsls_only, but it relies on a HAL hook that ESP-IDF 5.5
+ * does not have, so we set the bit ourselves, the way the newer HAL does: it
+ * must be in place before each port reset. A core soft reset (the root port's
+ * recovery after a disconnect) clears HCFG, so it is reapplied whenever the
+ * port is not enabled; the reset that follows a connect runs in this task,
+ * after this call.
+ */
+static void force_full_speed(void)
+{
+    if (!USB_DWC_HS.hprt_reg.prtena && !USB_DWC_HS.hcfg_reg.fslssupp) {
+        USB_DWC_HS.hcfg_reg.fslssupp = 1;
+    }
+}
+
 static void run_tab5_usb(void *params)
 {
     (void)params;
 
+    force_full_speed();
     if (!usbh_setup()) {
         vTaskDelete(NULL);
         return;
     }
 
     for (;;) {
+        force_full_speed();
         usbh_poll_events();
 
         const int64_t now_ms = esp_timer_get_time() / 1000;
@@ -1495,6 +1534,19 @@ uint32_t tab5_usb_release_errors(void) { return s_release_errors; }
 uint32_t tab5_usb_close_errors(void) { return s_close_errors; }
 uint32_t tab5_usb_free_errors(void) { return s_free_errors; }
 uint32_t tab5_usb_enum_retries(void) { return s_enum_retry_count; }
+
+int tab5_usb_device_count(void)
+{
+    if (s_client == NULL) {
+        return 0;
+    }
+    uint8_t addrs[16];
+    int n = 0;
+    if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) != ESP_OK) {
+        return 0;
+    }
+    return n;
+}
 
 void tab5_usb_port_state(tab5_usb_port_state_t *state)
 {

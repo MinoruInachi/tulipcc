@@ -2086,6 +2086,7 @@ static mp_obj_t tulip_usb_status(void) {
     TAB5_STATUS("close_errors", mp_obj_new_int(tab5_usb_close_errors()));
     TAB5_STATUS("free_errors", mp_obj_new_int(tab5_usb_free_errors()));
     TAB5_STATUS("enum_retries", mp_obj_new_int(tab5_usb_enum_retries()));
+    TAB5_STATUS("devices", mp_obj_new_int(tab5_usb_device_count()));
     TAB5_STATUS("midi", mp_obj_new_bool(tab5_usb_midi_connected()));
     TAB5_STATUS("midi_out_packets", mp_obj_new_int(tab5_usb_midi_out_packets()));
     TAB5_STATUS("midi_out_errors", mp_obj_new_int(tab5_usb_midi_out_errors()));
