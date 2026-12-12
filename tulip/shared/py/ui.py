@@ -603,15 +603,135 @@ class UIElement():
 
 
 
+# The on-screen keyboard's layout when it types into the console: LVGL's own,
+# with Ctrl and the up/down keys in its bottom row -- the REPL's history and the
+# editor need them, and Ctrl-C is how a running program is stopped. The space
+# bar is narrower to make the room, and OK, which only means something to a
+# text field, is gone.
+#
+# These go straight onto the button matrix rather than through
+# lv_keyboard_set_map. That one keeps the map in a static of LVGL's, where the
+# collector cannot see it: the binding converts our list to a C array in the GC
+# heap, so it would be freed while LVGL still holds it, and every keyboard made
+# afterwards -- an app's too -- would be built from freed memory. Here the
+# button matrix itself holds the array, and LVGL's own maps stay untouched, so
+# its mode keys (ABC, abc, 1#) still work: they put LVGL's layout up, and
+# lv_soft_kb_cb puts ours straight back.
+#
+# Control bits (lv_buttonmatrix.h); the low four are the key's width.
+_KB_GREY = 0x0100                 # CHECKED: drawn as a function key
+_KB_POP = 0x0400                  # POPOVER
+_KB_FN = 0x0020 | 0x0200 | 0x0100 # LV_KEYBOARD_CTRL_BUTTON_FLAGS
+_KB_CTRL = "Ctrl"
+
+def _kb_bottom_row(close_key):
+    return ([close_key, _KB_CTRL, " ", lv.SYMBOL.LEFT, lv.SYMBOL.UP,
+             lv.SYMBOL.DOWN, lv.SYMBOL.RIGHT, ""],
+            [_KB_FN | 2, _KB_FN | 2, 5, _KB_GREY | 2, _KB_GREY | 2,
+             _KB_GREY | 2, _KB_GREY | 2])
+
+def _kb_text_map(letters, mode_key, close_key):
+    r1, r2, r3 = letters[:10], letters[10:19], letters[19:]
+    keys = (["1#"] + list(r1) + [lv.SYMBOL.BACKSPACE, "\n"]
+            + [mode_key] + list(r2) + [lv.SYMBOL.NEW_LINE, "\n"]
+            + ["_", "-"] + list(r3) + [".", ",", ":", "\n"])
+    ctrl = ([_KB_FN | 5] + [_KB_POP | 4] * 10 + [_KB_GREY | 7]
+            + [_KB_FN | 6] + [_KB_POP | 3] * 9 + [_KB_GREY | 7]
+            + [_KB_GREY | _KB_POP | 1] * 2 + [_KB_POP | 1] * 7
+            + [_KB_GREY | _KB_POP | 1] * 3)
+    bk, bc = _kb_bottom_row(close_key)
+    return keys + bk, ctrl + bc
+
+def _kb_special_map():
+    keys = (["1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
+             lv.SYMBOL.BACKSPACE, "\n",
+             "abc", "+", "&", "/", "*", "=", "%", "!", "?", "#", "<", ">", "\n",
+             "\\", "@", "$", "(", ")", "{", "}", "[", "]", ";", "\"", "'", "\n"])
+    ctrl = ([_KB_POP | 1] * 10 + [_KB_GREY | 2]
+            + [_KB_FN | 2] + [_KB_POP | 1] * 11
+            + [_KB_POP | 1] * 12)
+    bk, bc = _kb_bottom_row(lv.SYMBOL.KEYBOARD)
+    return keys + bk, ctrl + bc
+
+_kb_console_maps = None
+# The lists on the button matrix now. The C array is what LVGL reads, and the
+# matrix keeps that alive; these only keep the strings it points into.
+_kb_live = None
+# Ctrl was tapped and is waiting for the key it goes with.
+_kb_ctrl_held = False
+
+def _kb_console_layout():
+    global _kb_console_maps, _kb_live
+    if _kb_console_maps is None:
+        _kb_console_maps = {
+            lv.keyboard.MODE.TEXT_LOWER:
+                _kb_text_map("qwertyuiopasdfghjklzxcvbnm", "ABC", lv.SYMBOL.KEYBOARD),
+            lv.keyboard.MODE.TEXT_UPPER:
+                _kb_text_map("QWERTYUIOPASDFGHJKLZXCVBNM", "abc", lv.SYMBOL.CLOSE),
+            lv.keyboard.MODE.SPECIAL: _kb_special_map(),
+        }
+    m = _kb_console_maps.get(lv_soft_kb.get_mode())
+    if m is None:
+        return
+    keys, ctrl = m
+    if _kb_ctrl_held:
+        # Held, it is lit. The dark theme draws a function key no differently
+        # from a letter, so for as long as Ctrl is held it is the only key
+        # marked as one, and that mark is painted in the accent colour.
+        i = keys.index(_KB_CTRL)
+        j = i - keys[:i].count("\n")
+        ctrl = [c & ~_KB_GREY for c in ctrl]
+        ctrl[j] |= _KB_GREY
+    _kb_ctrl_lit(_kb_ctrl_held)
+    _kb_live = (keys, ctrl)
+    # The keyboard's own set_map is the static one; its button matrix's is
+    # reached through a cast, which wraps the same object and changes nothing.
+    bm = lv.buttonmatrix.__cast__(lv_soft_kb)
+    bm.set_map(keys)
+    bm.set_ctrl_map(ctrl)
+
+def _kb_ctrl_lit(on):
+    sel = lv.PART.ITEMS | lv.STATE.CHECKED
+    if on:
+        lv_soft_kb.set_style_bg_color(lv.palette_main(lv.PALETTE.BLUE), sel)
+    else:
+        lv_soft_kb.remove_local_style_prop(lv.STYLE.BG_COLOR, sel)
+
+# Back to LVGL's own layout, for a text field. Changing the mode is what makes
+# the keyboard reload its map, so go out and come back.
+def _kb_field_layout():
+    _kb_ctrl_lit(False)
+    mode = lv_soft_kb.get_mode()
+    other = (lv.keyboard.MODE.TEXT_UPPER if mode == lv.keyboard.MODE.TEXT_LOWER
+             else lv.keyboard.MODE.TEXT_LOWER)
+    lv_soft_kb.set_mode(other)
+    lv_soft_kb.set_mode(mode)
+
+def _kb_layout():
+    global _kb_ctrl_held
+    if lv_soft_kb.get_textarea() is None:
+        _kb_console_layout()
+    else:
+        _kb_ctrl_held = False
+        _kb_field_layout()
+
+def _kb_release_ctrl():
+    global _kb_ctrl_held
+    if _kb_ctrl_held:
+        _kb_ctrl_held = False
+        _kb_console_layout()
+
 # Callback for soft keyboard to send chars to Tulip.
 def lv_soft_kb_cb(e):
-    global lv_soft_kb, lv_last_mode
+    global lv_last_mode, _kb_ctrl_held
     kb = e.get_target_obj()
     button = kb.get_selected_button()
     text = kb.get_button_text(button)
+    if not text:
+        return
     code = text[0]
 
-    if(code==lv.SYMBOL.KEYBOARD):
+    if(code==lv.SYMBOL.KEYBOARD or code==lv.SYMBOL.CLOSE):
         _close_keyboard()
         return
 
@@ -622,24 +742,44 @@ def lv_soft_kb_cb(e):
         lv_last_mode = kb.get_mode()
         return
 
-    if(code==lv.SYMBOL.NEW_LINE): 
+    # A mode key. LVGL's handler, which runs first, has already changed the mode
+    # and put its own layout up -- so the button we were told about is whatever
+    # now sits where the mode key was, and must not be typed.
+    if(kb.get_mode() != lv_last_mode):
+        lv_last_mode = kb.get_mode()
+        _kb_console_layout()
+        return
+
+    if(text==_KB_CTRL):
+        _kb_ctrl_held = not _kb_ctrl_held
+        _kb_console_layout()
+        return
+
+    # The cursor keys are sent as a hardware keyboard's: the REPL's line
+    # editing and history, and the editor, all take them.
+    if(code==lv.SYMBOL.NEW_LINE):
         tulip.key_send(13)
     elif(text==lv.SYMBOL.LEFT):
-        # The cursor keys, as a hardware keyboard's: the REPL's line editing
-        # and the editor both take them.
         tulip.key_send(260)
     elif(text==lv.SYMBOL.RIGHT):
         tulip.key_send(261)
-    elif(code==lv.SYMBOL.BACKSPACE): 
-        if(lv_last_mode == kb.get_mode()): # there's a bug where the mode swticher sends BS
-            tulip.key_send(8)
-    elif(ord(code)==49): # special -- sends a "1" char even if just hit the mode switcher '1#'
-        if(kb.get_mode() == lv_last_mode):  # only update after switching modes
-            tulip.key_send(49)
-    elif(len(text)==1 and ord(code)>31 and ord(code)<127): 
-        tulip.key_send(ord(code))
-
-    lv_last_mode = kb.get_mode()
+    elif(text==lv.SYMBOL.UP):
+        tulip.key_send(259)
+    elif(text==lv.SYMBOL.DOWN):
+        tulip.key_send(258)
+    elif(code==lv.SYMBOL.BACKSPACE):
+        tulip.key_send(8)
+    elif(len(text)==1 and ord(code)>31 and ord(code)<127):
+        c = ord(code)
+        # Ctrl takes a letter, or one of @ [ \ ] ^ _, to its control code --
+        # Ctrl-C (3) is the interrupt. Anything else goes as itself.
+        if _kb_ctrl_held and (64 <= c <= 95 or 97 <= c <= 122):
+            c &= 0x1f
+        tulip.key_send(c)
+    else:
+        return
+    # Ctrl is good for one key.
+    _kb_release_ctrl()
 
 # The object with the keyboard focus, if it is a text field on show --
 # lv_group_get_focused hands back a plain lv.obj whatever it really is, so it has
@@ -666,7 +806,11 @@ def _focused_textarea(group):
 def _kb_follow_focus(group):
     if(lv_soft_kb is None):
         return
-    lv_soft_kb.set_textarea(_focused_textarea(group))
+    ta = _focused_textarea(group)
+    was_console = lv_soft_kb.get_textarea() is None
+    lv_soft_kb.set_textarea(ta)
+    if (ta is None) != was_console:
+        _kb_layout()
 
 # Starts or stops the soft keyboard.
 # With a text field in front of it -- either the one passed in or whatever has the
@@ -674,7 +818,7 @@ def _kb_follow_focus(group):
 # what a form on a touch screen needs. With no field it types into the console, as
 # it always has: that is the REPL case, where there is nothing else to type into.
 def keyboard(textarea=None):
-    global lv_soft_kb, lv_soft_kb_group, lv_last_mode
+    global lv_soft_kb, lv_soft_kb_group, lv_last_mode, _kb_ctrl_held
     if(lv_soft_kb is not None):
         _close_keyboard()
         return
@@ -691,6 +835,9 @@ def keyboard(textarea=None):
         lv_soft_kb_group.set_focus_cb(_kb_follow_focus)
     except Exception:
         lv_soft_kb_group = None
+    _kb_ctrl_held = False
+    if lv_soft_kb.get_textarea() is None:
+        _kb_console_layout()
     _sync_tfb_bottom()
 
 # While the soft keyboard is up over the console, typing into it, the console

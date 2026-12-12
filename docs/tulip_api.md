@@ -351,6 +351,8 @@ def run(screen):
 
 Tulip supports USB keyboard input, USB mouse input, and touch input. It also supports a software on-screen keyboard, and any I2C connected keyboard or joystick on Tulip CC. On Tulip Desktop and Tulip Web, mouse clicks act as touch points, and your computers' keyboard works. 
 
+When the on-screen keyboard types into the console, its bottom row has the four cursor keys and a `Ctrl` key. `Ctrl` lights up and applies to the next key only: tap `Ctrl` then `c` to stop a running program. Up and down step through the REPL's history.
+
 If you have a USB mouse connected to Tulip (presumably through a hub) it will, by default, show a mouse pointer and treat clicks as touch downs. 
 
 ```python

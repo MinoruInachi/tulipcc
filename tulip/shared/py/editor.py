@@ -6,8 +6,7 @@
 import tulip
 editor = None
 # Buttons in a compact screen's header (the CoreP4X's 480x480 is touch only):
-# the soft keyboard, the two cursor keys it does not have, and save -- the
-# editor's commands are control keys, and the soft keyboard has no Ctrl.
+# the soft keyboard, and save. The cursor keys are on the soft keyboard.
 _HEADER_BUTTON_W = 52
 _HEADER_BUTTON_H = 44
 _HEADER_BUTTON_GAP = 4
@@ -60,8 +59,7 @@ class Editor(tulip.UIScreen):
         bar_h = tulip.task_bar_size()[1]
         x = _HEADER_X
         # (symbol, key sent): ctrl-X saves, or asks for a name first.
-        for symbol, key in ((lv.SYMBOL.KEYBOARD, None), (lv.SYMBOL.UP, 259),
-                            (lv.SYMBOL.DOWN, 258), (lv.SYMBOL.SAVE, 24)):
+        for symbol, key in ((lv.SYMBOL.KEYBOARD, None), (lv.SYMBOL.SAVE, 24)):
             button = lv.button(self.bar)
             button.set_size(_HEADER_BUTTON_W, _HEADER_BUTTON_H)
             button.set_pos(x, (bar_h - _HEADER_BUTTON_H) // 2)
