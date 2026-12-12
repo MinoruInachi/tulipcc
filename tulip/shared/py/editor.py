@@ -53,6 +53,26 @@ class Editor(tulip.UIScreen):
         if self.bar is not None:
             self._add_header_buttons()
         self.present()
+        self._add_task_bar_keyboard()
+
+    def _add_task_bar_keyboard(self):
+        # A touch screen with room to spare (the Tab5) has no header, only the
+        # task bar floating at the top right -- and the soft keyboard is opened
+        # from the launcher, which only the REPL has. So the editor puts a
+        # keyboard button in the task bar, left of quit.
+        import ui
+        if self.bar is not None or self.quit_button is None or not ui.touch_first():
+            return
+        import lvgl as lv
+        button = lv.button(self.group)
+        button.set_style_radius(0, lv.PART.MAIN)
+        button.set_style_shadow_width(0, lv.PART.MAIN)
+        label = lv.label(button)
+        label.set_text(lv.SYMBOL.KEYBOARD)
+        ui._style_task_bar_button(button, label)
+        button.align_to(self.quit_button, lv.ALIGN.OUT_LEFT_MID, 0, 0)
+        button.add_event_cb(lambda e: tulip.keyboard(), lv.EVENT.CLICKED, None)
+        self.header_buttons.append(button)
 
     def _add_header_buttons(self):
         import lvgl as lv
