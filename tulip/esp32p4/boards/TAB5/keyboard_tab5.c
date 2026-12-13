@@ -14,6 +14,9 @@
 #include "../../../shared/keyscan.h"
 
 #include "keyboard_tab5.h"
+#ifdef COREP4X
+#include "corep4x_board.h"
+#endif
 
 #define TAB5_KEYBOARD_I2C_PORT I2C_NUM_0
 #define TAB5_KEYBOARD_I2C_ADDR 0x6d
@@ -60,10 +63,12 @@
 
 static const char *TAG = "TAB5-KEYBOARD";
 
+#ifndef COREP4X
 static i2c_master_bus_handle_t s_keyboard_bus;
 static i2c_master_dev_handle_t s_keyboard_device;
-static bool s_keyboard_connected;
 static uint8_t s_i2c_error_streak;
+#endif
+static bool s_keyboard_connected;
 static uint16_t s_key_ring[TAB5_KEYBOARD_RING_SIZE];
 static uint8_t s_key_ring_head;
 static uint8_t s_key_ring_tail;
@@ -71,6 +76,7 @@ static portMUX_TYPE s_key_ring_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_keyboard_events;
 static uint32_t s_keyboard_errors;
 static uint32_t s_keyboard_drops;
+#ifndef COREP4X
 // The scan codes currently held down, oldest first, mirrored into last_scan[].
 static uint8_t s_held[TAB5_KEYBOARD_MAX_HELD];
 static uint8_t s_held_count;
@@ -81,6 +87,7 @@ static uint16_t s_repeat_key;
 static uint8_t s_repeat_code;
 static int64_t s_repeat_since_ms;
 static int64_t s_repeat_last_ms;
+#endif
 // Brightness is written by the keyboard task, never by whoever asked for it: the
 // I2C master driver has no lock of its own, so the MicroPython thread leaves the
 // value here and the task picks it up on its next pass.
@@ -123,6 +130,7 @@ static bool tab5_keyboard_ring_pop(uint16_t *key)
     return available;
 }
 
+#ifndef COREP4X
 static esp_err_t tab5_keyboard_read_register(uint8_t reg, uint8_t *data, size_t len)
 {
     if (s_keyboard_device == NULL || data == NULL || len == 0) {
@@ -335,7 +343,191 @@ static void run_tab5_keyboard(void *params)
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
+#endif /* !COREP4X */
 
+#ifdef COREP4X
+// ---------------------------------------------------------------------------
+// The CoreP4X has no keyboard of its own, and GPIO 0/1, where the Tab5's sits,
+// are the M5PM1's IRQ and the touch controller's INT there. What it can wear is
+// an M5Stack Faces Bottom3 (A168) with a Faces Keyboard3 panel (A003-V3) in it.
+// The panel's STM32 answers at 0x08 on the M5-Bus I2C, which on the CoreP4X is
+// the internal bus (bus pins 17/18 = G11/G9), and its IRQ is bus pin 2 = G17
+// (M5's m5_corep4_pinmap.h). Protocol: github.com/m5stack/M5Faces-Keyboard3-
+// Internal-FW (protocol/, firmware 0x03) and the M5Faces library.
+//
+// In its default (Normal) mode the panel queues finished characters: IRQ goes
+// low while one is waiting, and reading register 0x00 takes it. It reports
+// presses only, so there is no key-up, nothing for tulip.keys() and no
+// auto-repeat. Enter is the one key that queues two bytes, 0x0D then 0x0A, and
+// IRQ stays low until both are read. Calculator3 and Gamepad3 panels answer at
+// the same address; the model register tells them apart.
+#define FACES_KB_ADDR 0x08
+#define FACES_KB_INT GPIO_NUM_17
+#define FACES_KB_HZ 100000
+#define FACES_REG_KEY 0x00
+#define FACES_REG_MODEL 0xd0
+#define FACES_MODEL_KEYBOARD3 0x02
+// After a failed read, how long to leave the panel alone. Something else on bus
+// pin 2 holding it low would otherwise cost a NACKed transfer every 10 ms on the
+// bus the touch controller and the codecs live on.
+#define FACES_KB_RETRY_MS 2000
+
+static i2c_master_dev_handle_t s_faces_device;
+// 0 until the panel has said what it is.
+static uint8_t s_faces_model;
+
+static esp_err_t faces_keyboard_read(uint8_t reg, uint8_t *value)
+{
+    return i2c_master_transmit_receive(s_faces_device, &reg, 1, value, 1, 20);
+}
+
+// A panel byte as a Tulip key code, or 0 to drop it. Below 0x80 it is ASCII,
+// with BS, Tab and Esc among it. Past that come the panel's own codes (its
+// protocol's section 10). Fn and a key is the navigation layer. The panel has
+// no Ctrl, so Alt -- held down, as Ctrl is -- stands in for it: Alt and a
+// letter is that letter's control code (Alt-C interrupts, Alt-X saves in the
+// editor, Alt-Q quits an app), and Alt and Space is Ctrl-Space, the IME toggle.
+// The rest -- the modifier keys' own codes 0x80-0x84, the reserved Fn codes,
+// 255 for "no mapping" -- means nothing here.
+static uint16_t faces_keyboard_translate(uint8_t c)
+{
+    static const char alt_row1[] = "qwertyuiopasdfghjkl";  // Alt codes 144-162
+    static const char alt_row2[] = "zxcvbnm";              // Alt codes 165-171
+
+    if (c == 0x0a) {
+        return 0;  // the tail of Enter, should a read ever split the pair
+    }
+    if (c == 0x7f) {
+        return TULIP_KEY_DEL;  // Sym and Del
+    }
+    if (c < 0x80) {
+        return c;
+    }
+    if (c >= 144 && c <= 162) {
+        return alt_row1[c - 144] & 0x1f;
+    }
+    if (c >= 165 && c <= 171) {
+        return alt_row2[c - 165] & 0x1f;
+    }
+    switch (c) {
+        case 176: return TULIP_IME_TOGGLE;  // Alt, Space
+        case 183: return TULIP_KEY_UP;      // Fn, K
+        case 191: return TULIP_KEY_LEFT;    // Fn, N
+        case 192: return TULIP_KEY_DOWN;    // Fn, M
+        case 193: return TULIP_KEY_RIGHT;   // Fn, $
+        case 184: return TULIP_KEY_INSERT;  // Fn, L
+        case 186: return 9;                 // Fn, Z: Tab
+        case 187: return TULIP_KEY_HOME;    // Fn, X
+        case 188: return TULIP_KEY_END;     // Fn, C
+        // Page Up and Down are Ctrl-Y and Ctrl-V in Tulip, as the editor pages.
+        case 189: return 25;                // Fn, V
+        case 190: return 22;                // Fn, B
+        default: return 0;
+    }
+}
+
+// Read the waiting byte(s) off the panel. False on an I2C error.
+static bool faces_keyboard_take(void)
+{
+    if (s_faces_model == 0) {
+        uint8_t model = 0;
+        if (faces_keyboard_read(FACES_REG_MODEL, &model) != ESP_OK) {
+            return false;
+        }
+        s_faces_model = model;
+        s_keyboard_connected = (model == FACES_MODEL_KEYBOARD3);
+        ESP_LOGI(TAG, "Faces panel 0x%02x%s", model,
+                 s_keyboard_connected ? " (Keyboard3)" : ", not a keyboard: ignored");
+    }
+
+    uint8_t c = 0;
+    if (faces_keyboard_read(FACES_REG_KEY, &c) != ESP_OK) {
+        return false;
+    }
+    if (c == 0x0d) {
+        uint8_t lf = 0;
+        (void)faces_keyboard_read(FACES_REG_KEY, &lf);  // lets IRQ go high
+    }
+    // Another kind of panel is still read, so that its IRQ clears.
+    if (s_faces_model == FACES_MODEL_KEYBOARD3) {
+        const uint16_t key = faces_keyboard_translate(c);
+        if (key != 0) {
+            tab5_keyboard_ring_push(key);
+        }
+    }
+    return true;
+}
+
+static void run_faces_keyboard(void *params)
+{
+    (void)params;
+    int64_t quiet_until_ms = 0;
+
+    // One look at boot, so the status shows a panel that is already in.
+    if (i2c_master_probe(corep4x_i2c_bus(), FACES_KB_ADDR, 20) == ESP_OK) {
+        uint8_t model = 0;
+        if (faces_keyboard_read(FACES_REG_MODEL, &model) == ESP_OK) {
+            s_faces_model = model;
+            s_keyboard_connected = (model == FACES_MODEL_KEYBOARD3);
+            ESP_LOGI(TAG, "Faces panel 0x%02x at boot", model);
+        }
+    }
+
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        // IRQ idles high (pulled up here when nothing is plugged in), so the
+        // panel is only spoken to when it has something: no panel, no traffic.
+        if (gpio_get_level(FACES_KB_INT) != 0) {
+            continue;
+        }
+        const int64_t now_ms = esp_timer_get_time() / 1000;
+        if (now_ms < quiet_until_ms) {
+            continue;
+        }
+        if (!faces_keyboard_take()) {
+            s_keyboard_errors++;
+            if (s_faces_model != 0) {
+                ESP_LOGW(TAG, "Faces panel gone");
+            }
+            s_faces_model = 0;
+            s_keyboard_connected = false;
+            quiet_until_ms = now_ms + FACES_KB_RETRY_MS;
+        }
+    }
+}
+
+void tab5_keyboard_start(void)
+{
+    fprintf(stderr, "Starting Faces keyboard on core %d\n", TAB5_KEYBOARD_TASK_CORE);
+    fflush(stderr);
+
+    i2c_master_bus_handle_t bus = corep4x_i2c_bus();
+    const i2c_device_config_t device_config = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = FACES_KB_ADDR,
+        .scl_speed_hz = FACES_KB_HZ,
+    };
+    if (bus == NULL || i2c_master_bus_add_device(bus, &device_config, &s_faces_device) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to add the Faces keyboard to the internal I2C bus");
+        return;
+    }
+
+    const gpio_config_t int_config = {
+        .pin_bit_mask = 1ULL << FACES_KB_INT,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&int_config);
+
+    if (xTaskCreatePinnedToCore(run_faces_keyboard, "keyboard_task",
+                                TAB5_KEYBOARD_TASK_STACK_WORDS, NULL,
+                                tskIDLE_PRIORITY + 1, NULL, TAB5_KEYBOARD_TASK_CORE) != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create keyboard task");
+    }
+}
+#else
 void tab5_keyboard_start(void)
 {
     fprintf(stderr, "Starting keyboard on core %d\n", TAB5_KEYBOARD_TASK_CORE);
@@ -370,6 +562,7 @@ void tab5_keyboard_start(void)
         ESP_LOGE(TAG, "Failed to create keyboard task");
     }
 }
+#endif /* COREP4X */
 
 void lvgl_keyboard_read(lv_indev_t *indev, lv_indev_data_t *data)
 {

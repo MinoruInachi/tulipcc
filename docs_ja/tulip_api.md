@@ -340,6 +340,8 @@ def run(screen):
 
 Tulip は USB キーボード入力、USB マウス入力、タッチ入力に対応しています。また、ソフトウェアのオンスクリーンキーボードや、Tulip CC では I2C 接続のキーボードやジョイスティックにも対応します。Tulip Desktop と Tulip Web では、マウスクリックがタッチ点として扱われ、コンピュータのキーボードが使えます。
 
+CoreP4X では、M5Stack [Faces Bottom3](https://docs.m5stack.com/ja/products/sku/A168) に挿した [Faces Keyboard3](https://docs.m5stack.com/ja/faces/Faces_Keyboard3) パネルが、何も import せずに内蔵キーボードのように使えます。パネルに Ctrl キーはないので、代わりに `Alt` を押したままにします。`Alt`+`c` で実行中のプログラムを止め、`Alt`+`Space` で日本語入力を切り替えます。矢印キーは `Fn` レイヤにあり（`Fn` に続けて `K`・`M`・`N`・`$` で上・下・左・右）、Tab（`Z`）、Home（`X`）、End（`C`）、Page Up（`V`）、Page Down（`B`）も同じです。パネルは押下しか通知しないため、押しっぱなしでのリピートはなく、`tulip.keys()` にも現れません。
+
 （おそらくハブ経由で）USB マウスを Tulip に接続している場合、デフォルトでマウスポインタが表示され、クリックはタッチダウンとして扱われます。
 
 ```python

@@ -353,6 +353,8 @@ Tulip supports USB keyboard input, USB mouse input, and touch input. It also sup
 
 When the on-screen keyboard types into the console, its bottom row has the four cursor keys and a `Ctrl` key. `Ctrl` lights up and applies to the next key only: tap `Ctrl` then `c` to stop a running program. Up and down step through the REPL's history.
 
+On the CoreP4X, an M5Stack [Faces Keyboard3](https://docs.m5stack.com/en/faces/Faces_Keyboard3) panel in a [Faces Bottom3](https://docs.m5stack.com/en/products/sku/A168) types like a built-in keyboard, with nothing to import. The panel has no Ctrl key, so hold `Alt` instead: `Alt`+`c` stops a running program, and `Alt`+`Space` toggles Japanese input. The arrows are on the `Fn` layer (`Fn` and then `K`, `M`, `N` or `$` for up, down, left and right), as are Tab (`Z`), Home (`X`), End (`C`), Page Up (`V`) and Page Down (`B`). The panel reports presses only, so held keys do not repeat and `tulip.keys()` does not see it.
+
 If you have a USB mouse connected to Tulip (presumably through a hub) it will, by default, show a mouse pointer and treat clicks as touch downs. 
 
 ```python
