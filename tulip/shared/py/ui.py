@@ -772,9 +772,13 @@ def lv_soft_kb_cb(e):
     elif(len(text)==1 and ord(code)>31 and ord(code)<127):
         c = ord(code)
         # Ctrl takes a letter, or one of @ [ \ ] ^ _, to its control code --
-        # Ctrl-C (3) is the interrupt. Anything else goes as itself.
+        # Ctrl-C (3) is the interrupt. Ctrl-Space is the IME toggle, 0x1c,
+        # as a hardware keyboard's is (keyscan.c, TULIP_IME_TOGGLE). Anything
+        # else goes as itself.
         if _kb_ctrl_held and (64 <= c <= 95 or 97 <= c <= 122):
             c &= 0x1f
+        elif _kb_ctrl_held and c == 32:
+            c = 0x1c
         tulip.key_send(c)
     else:
         return

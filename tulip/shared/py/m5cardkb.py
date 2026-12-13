@@ -19,12 +19,15 @@ _KEYMAP = {0xB4: 260, 0xB5: 259, 0xB6: 258, 0xB7: 261}  # left, up, down, right
 # KeyMap). Like Ctrl, Fn applies to the next key only, unless it is held
 # down to lock it. A letter becomes its control code: Fn, C is the
 # interrupt, Fn, X saves in the editor, and Fn, Q quits an app. Fn, Tab is
-# Ctrl-Tab, which switches apps. Every other Fn code is dropped: they mean
-# nothing here, and sent on they arrived as stray bytes.
+# Ctrl-Tab, which switches apps. Fn, Space is Ctrl-Space, the IME toggle
+# (0x1c, as keyscan.c makes a hardware keyboard's); Ctrl-\, the other one,
+# cannot be had, since backslash is on Sym. Every other Fn code is dropped:
+# they mean nothing here, and sent on they arrived as stray bytes.
 for _row, _first in (("qwertyuiop", 141), ("asdfghjkl", 154), ("zxcvbnm", 166)):
     for _i, _ch in enumerate(_row):
         _KEYMAP[_first + _i] = ord(_ch) & 0x1f
-_KEYMAP[140] = 263  # Fn, Tab
+_KEYMAP[140] = 263   # Fn, Tab
+_KEYMAP[175] = 0x1c  # Fn, Space
 _FN_FIRST, _FN_LAST = 128, 175
 
 # Frames left before looking for an unplugged CardKB again. An unplugged one

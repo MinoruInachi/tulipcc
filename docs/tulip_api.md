@@ -427,6 +427,9 @@ backslash through its Sym layer, where ctrl cannot be held as well. 変換 and �
 are free on a JIS keyboard -- they used to decode to nothing at all -- and
 switching input is exactly what they mean.
 
+On the on-screen keyboard, tap `Ctrl` and then the space bar. On an M5Stack
+CardKB, which has no Ctrl key, press `Fn` and then `Space`.
+
 The 半角/全角 key sits where a US keyboard keeps its backtick, so it is left alone
 by default. Point it at the toggle yourself if you want it:
 
