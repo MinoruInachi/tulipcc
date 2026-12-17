@@ -2700,6 +2700,11 @@ void display_tfb_str(unsigned char*str, uint16_t len, uint8_t format, tulip_px_t
         term_flush();
         return;
     }
+    // The console runs the same CSI handlers as terminal mode, and an erase
+    // (ESC [ 2 J from upysh's `clear`, ESC [ J, ESC [ K ...) only marks the rows
+    // it blanked. Without this, everything but the cursor row kept its old
+    // pixels and `clear` cleared one line.
+    term_flush();
     // Update the cursor
     display_tfb_cursor(tfb_x_col, tfb_y_row);
     display_tfb_update(tfb_y_row);
